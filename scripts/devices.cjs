@@ -201,7 +201,11 @@ async function recover({ client, repo, args, canCheck, out }) {
     const dir = `/repos/${repo}/contents/${GitHubSync.DIR}`;
     const listing = await client.request("GET", `${dir}${query}`);
     if (listing.status === 404) {
-      out("There are no device files at that point. Nothing was written.");
+      out(
+        ref
+          ? `There are no device files at ${at} (or that commit, branch or tag does not exist). Nothing was written.`
+          : "There are no device files in the repository. Nothing was written.",
+      );
       return 1;
     }
     if (!listing.ok) throw client.errorFor(listing, "list the device files");
@@ -210,16 +214,22 @@ async function recover({ client, repo, args, canCheck, out }) {
     );
     const doc = new Y.Doc();
     let merged = 0;
+    let skippedNewer = 0;
     for (const file of files) {
       const content = await client.request("GET", `${dir}/${file.name}${query}`, {
         raw: true,
       });
       if (!content.ok) throw client.errorFor(content, "download a device file");
-      try {
-        Y.applyUpdate(
-          doc,
-          await client.decrypt(new Uint8Array(await content.arrayBuffer())),
+      const bytes = new Uint8Array(await content.arrayBuffer());
+      if (bytes[0] > 1) {
+        out(
+          `  skipped ${file.name} (written by a newer app version; update this script)`,
         );
+        skippedNewer++;
+        continue;
+      }
+      try {
+        Y.applyUpdate(doc, await client.decrypt(bytes));
         merged++;
         out(`  merged ${file.name}`);
       } catch {
@@ -230,6 +240,10 @@ async function recover({ client, repo, args, canCheck, out }) {
       out("No file could be read with this key. Nothing was written.");
       return 1;
     }
+    if (skippedNewer)
+      out(
+        `Warning: ${skippedNewer} file${skippedNewer === 1 ? " was" : "s were"} written by a newer app version and left out of this backup.`,
+      );
     fs.writeFileSync(
       args.flags.out,
       Recovery.wrapBackup(Y.encodeStateAsUpdate(doc), { app: "squirrel-tracks" }),

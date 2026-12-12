@@ -63,6 +63,7 @@ class GitHubSync {
     this.known = new Map(); // file name -> sha already merged (or written by us)
     this.undecryptable = new Set();
     this.newer = new Set(); // files written by a newer version of the app
+    this.skipped = new Map(); // file name -> { sha, kind }: unusable files not to refetch
     this.replaceOwn = false; // the user confirmed replacing our own unreadable file
     this.error = null;
     this.lastSuccess = null;
@@ -261,6 +262,7 @@ class GitHubSync {
     this.known.clear();
     this.undecryptable.clear();
     this.newer.clear();
+    this.skipped.clear();
     this.replaceOwn = false;
     this.error = null;
     this.lastSuccess = null;
@@ -400,6 +402,12 @@ class GitHubSync {
     this.newer.clear();
     for (const file of files) {
       if (this.known.get(file.name) === file.sha) continue;
+      const skip = this.skipped.get(file.name);
+      if (skip?.sha === file.sha) {
+        // Already found unusable at this version of the file: report it, don't refetch it.
+        (skip.kind === "newer" ? this.newer : this.undecryptable).add(file.name);
+        continue;
+      }
       const content = await this.request("GET", `${dir}/${file.name}`, { raw: true });
       if (!content.ok) throw this.errorFor(content, "download a synced file");
       let state;
@@ -408,11 +416,13 @@ class GitHubSync {
         if (bytes[0] > 1) {
           // Written by a newer version of the app: never read it as ours, never overwrite it.
           this.newer.add(file.name);
+          this.skipped.set(file.name, { sha: file.sha, kind: "newer" });
           continue;
         }
         state = await this.decrypt(bytes);
       } catch {
         this.undecryptable.add(file.name);
+        this.skipped.set(file.name, { sha: file.sha, kind: "key" });
         continue;
       }
       this.Y.applyUpdate(this.doc, state, "github");

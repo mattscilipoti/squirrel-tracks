@@ -134,11 +134,6 @@ class Recovery {
     );
   }
 
-  /** Secret with only the challenged positions hidden by dots, for display. */
-  static mask(secret) {
-    return "•".repeat(secret.length);
-  }
-
   // ── Backup files ─────────────────────────────────────────────────────────
   // A backup is a magic line, one line of JSON metadata, then the raw Yjs state. Older
   // backups are the raw state alone and are still accepted.
@@ -199,10 +194,17 @@ class Recovery {
 
   /** Should the app remind the user? Never verified, or not for REMIND_DAYS, unless snoozed. */
   static due(storage, now = new Date()) {
-    const { verifiedAt, snoozedUntil } = Recovery.status(storage);
-    if (snoozedUntil && new Date(snoozedUntil) > now) return false;
-    if (!verifiedAt) return true;
-    return now - new Date(verifiedAt) > Recovery.REMIND_DAYS * 86400000;
+    const status = Recovery.status(storage);
+    // An unparseable date counts as missing, so a damaged status can't switch reminders off.
+    const parse = (value) => {
+      const time = value ? new Date(value).getTime() : NaN;
+      return Number.isNaN(time) ? null : time;
+    };
+    const snoozedUntil = parse(status.snoozedUntil);
+    if (snoozedUntil !== null && snoozedUntil > now.getTime()) return false;
+    const verifiedAt = parse(status.verifiedAt);
+    if (verifiedAt === null) return true;
+    return now.getTime() - verifiedAt > Recovery.REMIND_DAYS * 86400000;
   }
 }
 

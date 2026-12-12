@@ -73,7 +73,6 @@ test("the challenge checks a few characters without showing the secret", () => {
     false,
   );
   assert.equal(Recovery.checkAnswer(secret, positions, ""), false);
-  assert.doesNotMatch(Recovery.mask(secret), /[a-z]/);
 });
 
 test("reminders: due until verified, quiet when snoozed, due again after 90 days", () => {
@@ -138,4 +137,12 @@ test("the text from Copy as text can be pasted back to restore", () => {
   // Only the key-value lines, as a user might select them.
   const lines = Recovery.toText(record).split("\n").slice(3, 9).join("\n");
   assert.equal(Recovery.parse(lines).secret, "kpU7NPAJrkV3XLKc8iAZbA");
+});
+
+test("a damaged status does not switch the reminder off", () => {
+  const map = new Map([
+    [Recovery.STATUS_KEY, '{"verifiedAt":"garbage","snoozedUntil":"x"}'],
+  ]);
+  const storage = { getItem: (k) => map.get(k) ?? null, setItem: () => {} };
+  assert.equal(Recovery.due(storage, new Date("2026-12-12")), true);
 });

@@ -233,7 +233,7 @@ npm run devices -- recover you/nut-ledger --record recovery.json --out older.ett
 Then **Advanced → Import** the file. It reads, merges and writes a backup; it never changes the
 repository. `--at` takes a date or a commit.
 
-- Backups (`.ettbackup`) now record when and by which version they were made. Older backups still import.
+- Backups (`.ettbackup`) now record when and by which version they were made. Older backups still import, but an older build of the app cannot import the new format: update the app before importing a new backup there.
 
 #### Live pairing (advanced, optional, currently switched off)
 
