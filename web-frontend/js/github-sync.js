@@ -66,6 +66,7 @@ class GitHubSync {
     this.undecryptable = new Set();
     this.newer = new Set(); // files written by a newer version of the app
     this.skipped = new Map(); // file name -> { sha, kind }: unusable files not to refetch
+    this.legacyEtag = null; // listing of the old device folder while migrating
     this.replaceOwn = false; // the user confirmed replacing our own unreadable file
     this.error = null;
     this.lastSuccess = null;
@@ -92,6 +93,9 @@ class GitHubSync {
         repo: saved.repo,
         // A folder inside the repository that names the project; "" is the repository root.
         project: GitHubSync.validProject(saved.project) ? saved.project || "" : "",
+        // After moving to another folder: the old device folder, still read (never written)
+        // until it is deleted. "" when not migrating. (Older saves used legacy: true.)
+        legacyDir: GitHubSync.legacyDirOf(saved),
         secret: saved.secret,
         token: typeof saved.token === "string" && saved.token ? saved.token : null,
         deviceId: /^[0-9a-f]{16}$/.test(saved.deviceId || "") ? saved.deviceId : null,
@@ -115,6 +119,11 @@ class GitHubSync {
         .split("/")
         .every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && !/^\.+$/.test(part))
     );
+  }
+
+  static legacyDirOf(saved) {
+    const dir = saved?.legacyDir ?? (saved?.legacy === true ? GitHubSync.DIR : "");
+    return dir && GitHubSync.projectFromDir(dir) !== null ? dir : "";
   }
 
   /** The folder holding the device files for a project. */
@@ -183,11 +192,11 @@ class GitHubSync {
     if (!GitHubSync.validRepo(repo))
       throw new GitHubSyncError('Enter the repository as "owner/name".');
     const existing = this.settings;
-    // Without an explicit folder a device keeps the one it has (the repository root for setups
-    // from before project folders); a new device uses the app's folder.
+    // Without an explicit folder a device keeps the one it has; one still on the repository
+    // root (set up before project folders) moves into the app's folder, a migration below.
     project =
       project === undefined
-        ? existing?.repo === repo
+        ? existing?.repo === repo && existing.project
           ? existing.project
           : GitHubSync.PROJECT
         : String(project)
@@ -203,7 +212,15 @@ class GitHubSync {
     // The key belongs to one repository and project: moving to another means a new key, so
     // that (say) a development repository never shares a key with the real one.
     const sameDataset = existing?.repo === repo && existing.project === project;
-    const keptSecret = sameDataset ? existing.secret : null;
+    // Changing the project folder of an already-synced device is a migration, not a new
+    // dataset: the key stays, and the old folder is still read until it is deleted.
+    const migrating = existing?.repo === repo && existing.project !== project;
+    const keptSecret = sameDataset || migrating ? existing.secret : null;
+    const legacyDir = migrating
+      ? GitHubSync.dirFor(existing.project)
+      : sameDataset
+        ? existing.legacyDir
+        : "";
     // A device that has no key yet would invent its own, which cannot read the files of a
     // device that already published with a different one. It must join with that device's link.
     if (!keptSecret && (await this.hasDeviceFiles(repo, token, project)))
@@ -215,6 +232,7 @@ class GitHubSync {
     this.save({
       repo,
       project,
+      legacyDir,
       token,
       secret: keptSecret || this.newSecret(),
       deviceId: this.deviceId(),
@@ -234,17 +252,23 @@ class GitHubSync {
     return { private: info.private !== false };
   }
 
+  /** Does the project's folder, or the repository root's old devices/ folder, hold device files? */
   async hasDeviceFiles(repo, token, project = "") {
-    const response = await this.request(
-      "GET",
-      `/repos/${repo}/contents/${GitHubSync.dirFor(project)}`,
-      { token },
-    );
-    if (response.status === 404) return false;
-    if (!response.ok) throw this.errorFor(response, "check the repository");
-    return (await response.json()).some(
-      (file) => file.type === "file" && /^[0-9a-f]{16}\.bin$/.test(file.name),
-    );
+    for (const dir of new Set([GitHubSync.dirFor(project), GitHubSync.DIR])) {
+      const response = await this.request("GET", `/repos/${repo}/contents/${dir}`, {
+        token,
+      });
+      if (response.status === 404) continue;
+      if (!response.ok) throw this.errorFor(response, "check the repository");
+      const files = await response.json();
+      if (
+        files.some(
+          (file) => file.type === "file" && /^[0-9a-f]{16}\.bin$/.test(file.name),
+        )
+      )
+        return true;
+    }
+    return false;
   }
 
   /** The link another device opens. It carries the repository and key, never the token. */
@@ -326,6 +350,7 @@ class GitHubSync {
     this.undecryptable.clear();
     this.newer.clear();
     this.skipped.clear();
+    this.legacyEtag = null;
     this.replaceOwn = false;
     this.error = null;
     this.lastSuccess = null;
@@ -441,6 +466,54 @@ class GitHubSync {
 
   /** Read other devices' files and merge them into the document. True if anything changed. */
   async pull() {
+    const changed = await this.pullFolder();
+    const legacyChanged = await this.pullLegacy();
+    if (legacyChanged) this.dirty = true; // republish what came from the old folder
+    return changed || legacyChanged;
+  }
+
+  /**
+   * While migrating from one device folder to another, merge the old folder's files too. Read-only: nothing there is written or deleted. When the folder
+   * is gone, the migration is over and the flag is cleared.
+   */
+  async pullLegacy() {
+    const settings = this.settings;
+    if (!settings?.legacyDir) return false;
+    const dir = `/repos/${settings.repo}/contents/${settings.legacyDir}`;
+    const response = await this.request("GET", dir, { etag: this.legacyEtag });
+    if (response.status === 304) return false;
+    if (response.status === 404) {
+      this.legacyEtag = null;
+      this.save({ ...settings, legacyDir: "" });
+      return false;
+    }
+    if (!response.ok) throw this.errorFor(response, "list the old device files");
+    this.legacyEtag = response.headers.get("ETag");
+    const files = (await response.json()).filter(
+      (file) => file.type === "file" && /^[0-9a-f]{16}\.bin$/.test(file.name),
+    );
+    let changed = false;
+    for (const file of files) {
+      const key = `legacy/${file.name}`;
+      if (this.known.get(key) === file.sha) continue;
+      const content = await this.request("GET", `${dir}/${file.name}`, { raw: true });
+      if (!content.ok) throw this.errorFor(content, "download an old device file");
+      let state;
+      try {
+        const bytes = new Uint8Array(await content.arrayBuffer());
+        if (bytes[0] > 1) continue; // a newer app's file: leave it alone
+        state = await this.decrypt(bytes);
+      } catch {
+        continue; // not readable with this key: nothing to merge
+      }
+      this.Y.applyUpdate(this.doc, state, "github");
+      this.known.set(key, file.sha);
+      changed = true;
+    }
+    return changed;
+  }
+
+  async pullFolder() {
     const { repo, deviceId } = this.settings;
     const dir = `/repos/${repo}/contents/${this.dir}`;
     const response = await this.request("GET", dir, { etag: this.etag });

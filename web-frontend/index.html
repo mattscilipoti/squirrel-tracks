@@ -29,6 +29,12 @@
             Enter the new access token. Your data and encryption key stay as they are, so
             this device keeps syncing with the same repository.
           </p>
+          <p id="githubMigrateNote" class="help-text" hidden>
+            This device still syncs in the repository root (devices/). Connecting moves it
+            into the squirrel-tracks folder: the key stays the same, your data is
+            republished there, and the old devices/ files are still read, never changed,
+            until you delete them.
+          </p>
           <details>
             <summary>Restore from a recovery record</summary>
             <p class="help-text">
@@ -103,6 +109,11 @@
           <p>Repository: <strong id="githubRepoName"></strong></p>
           <p id="githubStatus" role="status"></p>
           <p id="githubLastSync" class="help-text"></p>
+          <p id="githubLegacyNote" class="help-text" hidden>
+            Moving to a new folder: this device also reads the old files in
+            <code id="githubLegacyDir"></code> (it never changes them). Once every device
+            has moved and you have deleted those files, this note goes away.
+          </p>
           <p id="githubPublicWarning" class="setup-error" hidden>
             This repository is public. Your data is encrypted, but a private repository is
             strongly recommended.

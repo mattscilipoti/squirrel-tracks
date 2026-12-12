@@ -1035,3 +1035,42 @@ test("Change access token reopens the token form, and a successful connect close
   assert.equal(tracker.changingToken, false);
   assert.deepEqual(tracker.github.calls[0][1].repo, "me/data");
 });
+
+test("the GitHub dialog explains moving into a project folder, and while it is under way", () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  tracker.github = fakeGithub({ lastAttempt: null });
+  const flag = () => ({ hidden: true });
+  Object.assign(elements, {
+    githubModal: { classList: { contains: () => false } },
+    githubSetup: flag(),
+    githubConnected: flag(),
+    githubPublicWarning: flag(),
+    githubJoinNote: flag(),
+    githubTokenNote: flag(),
+    githubMigrateNote: flag(),
+    githubLegacyNote: flag(),
+    githubLegacyDir: { textContent: "" },
+    githubRepo: { value: "" },
+  });
+
+  // Already syncing from the repository root, token form reopened: offer the move.
+  tracker.github.settings = { repo: "me/data", project: "", token: "t".repeat(30) };
+  tracker.changingToken = true;
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubMigrateNote.hidden, false);
+  assert.equal(elements.githubLegacyNote.hidden, true);
+
+  // Not offered once the device has a project folder, or when it is not changing settings.
+  tracker.github.settings = {
+    repo: "me/data",
+    project: "squirrel-tracks",
+    token: "t".repeat(30),
+    legacyDir: "devices",
+  };
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubMigrateNote.hidden, true);
+  assert.equal(elements.githubLegacyNote.hidden, false, "the move is under way");
+  tracker.github.settings.legacyDir = "";
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubLegacyNote.hidden, true, "and gone once finished");
+});

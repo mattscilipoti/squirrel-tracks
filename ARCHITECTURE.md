@@ -81,6 +81,7 @@ there are no write conflicts; each merges the others' files with `Y.applyUpdate`
   `GitHubSync.joinFromRecord` restores settings from a record. `scripts/devices.cjs recover` merges all
   readable files (optionally as of a date/commit via the contents API `ref`) into a backup.
 - **Project folder:** `GitHubSync.PROJECT` (`squirrel-tracks`) is the folder every new device uses, so the files are in `<project>/devices/`. `settings.project` is `""` (the repository root) only for setups from before project folders, and for links that name no folder. `GitHubSync.dir` is the folder; the recovery record's `folder` is the same path.
+- **Migration into a project folder:** connecting a device whose `settings.project` differs from the one it is connecting with (in practice: from the root into `squirrel-tracks`) keeps its key and sets `settings.legacyDir` to the old folder. While set, `pullLegacy()` also merges the old folder's files (read-only, tracked in `known` under `legacy/<name>`), marks the device dirty so the merged data is republished in the new folder, and clears `legacyDir` when the old folder returns 404. A device with no key refuses to start a new dataset when either folder already holds device files. Nothing in the old folder is ever written or deleted by the app.
 - **Pull:** list the device folder with `If-None-Match` (a 304 is cheap), download only files whose `sha` is not
   already merged, decrypt, apply with origin `"github"`. A missing own file marks the device dirty so its
   existing data is published.

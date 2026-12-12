@@ -220,6 +220,13 @@ class GridTaskTracker {
     document.getElementById("githubPublicWarning").hidden = !this.githubPublic;
     document.getElementById("githubJoinNote").hidden = !(settings && !settings.token);
     document.getElementById("githubTokenNote").hidden = !this.changingToken;
+    document.getElementById("githubMigrateNote").hidden = !(
+      this.changingToken &&
+      settings?.token &&
+      !settings.project
+    );
+    document.getElementById("githubLegacyNote").hidden = !settings?.legacyDir;
+    document.getElementById("githubLegacyDir").textContent = settings?.legacyDir || "";
     if (!connected) {
       const repoInput = document.getElementById("githubRepo");
       if (settings && !repoInput.value) repoInput.value = settings.repo;

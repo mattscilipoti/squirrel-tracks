@@ -613,6 +613,88 @@ test("a new device uses the app's folder without being asked", async () => {
   await a.sync.connect({ repo: REPO, token: TOKEN });
   assert.equal(a.sync.settings.project, "squirrel-tracks");
   assert.equal(a.sync.dir, "squirrel-tracks/devices");
+  assert.equal(a.sync.settings.legacyDir, "");
   assert.match(a.sync.link("https://example.org/"), /project=squirrel-tracks/);
   assert.equal(github.files.size, 1);
+});
+
+// A repository whose old files are in devices/ and whose new ones are in squirrel-tracks/devices/.
+function twoFolders() {
+  const root = new FakeGitHub({ project: "" });
+  const project = new FakeGitHub();
+  const both = {
+    fetch: (url, init) =>
+      String(url).includes("/contents/squirrel-tracks/devices")
+        ? project.fetch(url, init)
+        : root.fetch(url, init),
+  };
+  return { root, project, both };
+}
+
+test("connecting a device that syncs from the root moves it into the app's folder, reading the old folder until it is deleted", async () => {
+  const { root, project, both } = twoFolders();
+  const day = "2026-11-22";
+
+  // Two devices in the old layout; B has published something A has not merged yet.
+  const a = device(both);
+  const b = device(both);
+  a.store.setCell(day, a.store.createTask("From A"), 1, true);
+  await a.sync.connect({ repo: REPO, token: TOKEN, project: "" });
+  b.sync.joinFromHash(
+    a.sync.link("https://example.org/").split("#")[1].replace(/^/, "#"),
+  );
+  await b.sync.connect({ repo: REPO, token: TOKEN, project: "" });
+  b.store.setCell(day, b.store.createTask("From B"), 2, true);
+  await b.sync.sync();
+  const oldShas = [...root.files.values()].map((f) => f.sha).sort();
+  const secret = a.sync.settings.secret;
+
+  // A connects again, as after "Change access token": it moves without being asked.
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  assert.equal(a.sync.settings.project, "squirrel-tracks");
+  assert.equal(a.sync.settings.secret, secret, "the key is kept");
+  assert.equal(a.sync.settings.legacyDir, "devices");
+  assert.equal(a.sync.status().state, "ok");
+  assert.deepEqual(a.store.readDay(day).tasks.sort(), ["From A", "From B"]);
+  assert.equal(project.files.size, 1, "published under the app's folder");
+  assert.deepEqual(
+    [...root.files.values()].map((f) => f.sha).sort(),
+    oldShas,
+    "the old folder is untouched",
+  );
+
+  // A new device joining by link gets everything from the new folder alone.
+  const c = device(both);
+  await join(a, c);
+  assert.equal(c.sync.settings.legacyDir, "");
+  assert.deepEqual(c.store.readDay(day).tasks.sort(), ["From A", "From B"]);
+
+  // B has not moved yet and keeps writing to the old folder; A still picks that up.
+  b.store.setCell(day, b.store.createTask("Later from B"), 3, true);
+  await b.sync.sync();
+  await a.sync.sync();
+  assert.ok(a.store.readDay(day).tasks.includes("Later from B"));
+  await c.sync.sync();
+  assert.ok(c.store.readDay(day).tasks.includes("Later from B"), "republished by A");
+
+  // Once the old folder is deleted the migration is over and A stops looking.
+  root.files.clear();
+  root.version++;
+  const calls = root.calls.length;
+  await a.sync.sync();
+  assert.equal(a.sync.settings.legacyDir, "");
+  await a.sync.sync();
+  assert.equal(root.calls.length, calls + 1, "one last look, then none");
+});
+
+test("a new device is told to use a link when only the old folder holds data", async () => {
+  const { root, both } = twoFolders();
+  const a = device(both);
+  await a.sync.connect({ repo: REPO, token: TOKEN, project: "" });
+  assert.equal(root.files.size, 1);
+  const fresh = device(both);
+  await assert.rejects(
+    fresh.sync.connect({ repo: REPO, token: TOKEN }),
+    /already holds data from another device/,
+  );
 });

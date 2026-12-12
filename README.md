@@ -190,7 +190,9 @@ browser's old file stays there until you remove it (see below).
 
 #### Cleaning up device files
 
-Each browser that syncs leaves one file, `<project>/devices/<id>.bin` (for example `squirrel-tracks/devices/`), in the repository. New setups use `squirrel-tracks` as `<project>`, so one data repository can serve several apps; the folder travels in the sync link and the recovery record. Setups made before project folders existed keep using `devices/` at the repository root. The command-line tool follows the link or record, uses `squirrel-tracks` when it has neither, and `--project <folder>` overrides it (`--project ""` is the repository root). Files from browsers you
+Each browser that syncs leaves one file, `<project>/devices/<id>.bin` (for example `squirrel-tracks/devices/`), in the repository. The app always uses `squirrel-tracks` as `<project>`, so one data repository can serve several apps; the folder travels in the sync link and the recovery record. Setups made before project folders existed used `devices/` at the repository root. The command-line tool follows the link or record, uses `squirrel-tracks` when it has neither, and `--project <folder>` overrides it (`--project ""` is the repository root).
+
+**Moving an older setup into the project folder:** on a device that still syncs from the repository root, open Advanced → Sync with GitHub → Change access token and connect again. The key stays the same, the device merges the old `devices/` files and publishes everything under `<project>/devices/`, and it keeps reading the old folder (never writing to it) so devices you have not moved yet are not lost. Move every device, check that they agree, then delete the old files from the repository root, for example `npm run devices -- delete owner/name 0123456789abcdef.bin --project "" --force` (`list --project ""` shows them). When the old folder is gone, devices stop looking for it. Files from browsers you
 no longer use, or written under a different key, can be listed and removed from the command line:
 
 ```bash
