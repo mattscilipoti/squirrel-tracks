@@ -28,7 +28,8 @@ async function appDevice(github, { secret } = {}) {
     fetch: github.fetch,
     autoSchedule: false,
   });
-  if (secret) sync.joinFromHash(`#github=${REPO}&secret=${secret}`);
+  if (secret)
+    sync.joinFromHash(`#github=${REPO}&secret=${secret}&project=squirrel-tracks`);
   await sync.connect({ repo: REPO, token: TOKEN });
   return sync;
 }
@@ -84,7 +85,16 @@ test("parses arguments and sync links", () => {
   assert.deepEqual(parseLink(`https://x.org/app/#github=me/repo&secret=${secret}`), {
     repo: "me/repo",
     secret,
+    project: "",
   });
+  assert.deepEqual(
+    parseLink(`https://x.org/#github=me/repo&secret=${secret}&project=squirrel-tracks`),
+    { repo: "me/repo", secret, project: "squirrel-tracks" },
+  );
+  assert.equal(
+    parseLink(`https://x.org/#github=me/repo&secret=${secret}&project=../x`),
+    null,
+  );
   assert.equal(parseLink("https://x.org/#github=bad&secret=short"), null);
   assert.equal(parseLink(""), null);
 });
@@ -275,7 +285,10 @@ test("recover works from a recovery record file and refuses a wrong key", async 
   const dir = tempDir();
   const secret = new URLSearchParams(link.slice(link.indexOf("#") + 1)).get("secret");
   const record = pathLib.join(dir, "record.json");
-  fsp.writeFileSync(record, Recovery.toJSON(Recovery.build({ repo: REPO, secret })));
+  fsp.writeFileSync(
+    record,
+    Recovery.toJSON(Recovery.build({ repo: REPO, project: "squirrel-tracks", secret })),
+  );
   const out = pathLib.join(dir, "ok.ettbackup");
   const ok = await runCli(["recover", "--record", record, "--out", out], { github });
   assert.equal(ok.code, 0, ok.output);
@@ -283,7 +296,9 @@ test("recover works from a recovery record file and refuses a wrong key", async 
   const wrong = pathLib.join(dir, "wrong.json");
   fsp.writeFileSync(
     wrong,
-    Recovery.toJSON(Recovery.build({ repo: REPO, secret: "q".repeat(22) })),
+    Recovery.toJSON(
+      Recovery.build({ repo: REPO, project: "squirrel-tracks", secret: "q".repeat(22) }),
+    ),
   );
   const bad = await runCli(
     ["recover", "--record", wrong, "--out", pathLib.join(dir, "no")],
@@ -375,4 +390,39 @@ test("recover reports a newer-version file and warns it was left out", async () 
   );
   assert.doesNotMatch(result.output, new RegExp(`skipped ${names[0]} \\(unreadable`));
   assert.match(result.output, /Warning: 1 file was written by a newer app version/);
+});
+
+test("list and recover work inside a project folder, named by the link", async () => {
+  const github = new FakeGitHub({ project: "squirrel-tracks" });
+  const doc = new Y.Doc();
+  const store = new DataStore(Y, doc, { idFactory: () => "t1" });
+  store.createTask("Writing");
+  const app = new GitHubSync({
+    Y,
+    doc,
+    storage: memoryStorage(),
+    fetch: github.fetch,
+    autoSchedule: false,
+  });
+  await app.connect({ repo: REPO, token: TOKEN, project: "squirrel-tracks" });
+  const link = app.link("https://example.org/");
+  assert.match(link, /project=squirrel-tracks/);
+
+  const listed = await runCli(["list", REPO], { github, env: { ETT_SYNC_LINK: link } });
+  assert.equal(listed.code, 0, listed.output);
+  assert.match(listed.output, /1 device file/);
+  assert.match(listed.output, /readable/);
+
+  const bare = await runCli(["list", REPO], { github });
+  assert.match(bare.output, /1 device file/, "with no link, the app's own folder");
+  const root = await runCli(["list", REPO, "--project", ""], { github });
+  assert.match(root.output, /0 device files/, "the repository root holds none");
+
+  const out = pathLib.join(tempDir(), "p.ettbackup");
+  const recovered = await runCli(["recover", REPO, "--out", out], {
+    github,
+    env: { ETT_SYNC_LINK: link },
+  });
+  assert.equal(recovered.code, 0, recovered.output);
+  assert.deepEqual(readBackup(out).store.readDay("2026-11-22").tasks, []);
 });

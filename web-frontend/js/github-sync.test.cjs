@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const Y = require("yjs");
 const GitHubSync = require("./github-sync.js");
 const DataStore = require("./store.js");
+const Recovery = require("./recovery.js");
 
 const { FakeGitHub, TOKEN, REPO } = require("../../scripts/fake-github.cjs");
 
@@ -195,7 +196,9 @@ test("a device with a different key cannot read the data and says so", async () 
   a.store.setCell("2026-11-22", id, 1, true);
   await a.sync.connect({ repo: REPO, token: TOKEN });
   const stranger = device(github);
-  stranger.sync.joinFromHash(`#github=${REPO}&secret=${"x".repeat(22)}`); // a different key
+  stranger.sync.joinFromHash(
+    `#github=${REPO}&secret=${"x".repeat(22)}&project=squirrel-tracks`,
+  ); // a different key
   await stranger.sync.connect({ repo: REPO, token: TOKEN });
   assert.deepEqual(stranger.store.readDay("2026-11-22").tasks, []);
   assert.equal(stranger.sync.status().state, "error");
@@ -225,7 +228,7 @@ test("a device that set up with the wrong key recovers by joining with the right
   const idB = b.store.createTask("From B");
   b.store.setCell("2026-11-22", idB, 2, true);
   await a.sync.connect({ repo: REPO, token: TOKEN });
-  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`); // B went its own way
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}&project=squirrel-tracks`); // B went its own way
   await b.sync.connect({ repo: REPO, token: TOKEN });
   await a.sync.sync();
   assert.equal(a.sync.status().state, "error");
@@ -443,13 +446,13 @@ test("the own-file message says whether this device's key or the file is at faul
   const Z = "z".repeat(22);
   const b = device(github);
   const a = device(github);
-  b.sync.joinFromHash(`#github=${REPO}&secret=${X}`);
+  b.sync.joinFromHash(`#github=${REPO}&secret=${X}&project=squirrel-tracks`);
   await b.sync.connect({ repo: REPO, token: TOKEN }); // B's file under X
-  a.sync.joinFromHash(`#github=${REPO}&secret=${Z}`);
+  a.sync.joinFromHash(`#github=${REPO}&secret=${Z}&project=squirrel-tracks`);
   await a.sync.connect({ repo: REPO, token: TOKEN }); // A's file under Z
 
   // B moves to a third key: it can read nothing, its own file included.
-  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`);
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}&project=squirrel-tracks`);
   await b.sync.sync();
   let status = b.sync.status();
   assert.equal(status.state, "own-file-unreadable");
@@ -457,7 +460,7 @@ test("the own-file message says whether this device's key or the file is at faul
   assert.match(status.message, /key does not match/);
 
   // B takes A's key: A's file reads, only B's own old file is stale.
-  b.sync.joinFromHash(`#github=${REPO}&secret=${Z}`);
+  b.sync.joinFromHash(`#github=${REPO}&secret=${Z}&project=squirrel-tracks`);
   await b.sync.sync();
   status = b.sync.status();
   assert.equal(status.canReplace, true);
@@ -473,7 +476,7 @@ test("restoring from a recovery record resumes syncing when a token is already s
   const a = device(github);
   const b = device(github);
   await a.sync.connect({ repo: REPO, token: TOKEN });
-  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`); // a different secret
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}&project=squirrel-tracks`); // a different secret
   b.sync.save({ ...b.sync.settings, token: TOKEN });
   b.sync.start();
   const record = {
@@ -494,7 +497,7 @@ test("a failed confirmed replace does not leave the replace permission behind", 
   const b = device(github);
   b.store.createTask("Mine");
   await a.sync.connect({ repo: REPO, token: TOKEN });
-  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`);
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}&project=squirrel-tracks`);
   await b.sync.connect({ repo: REPO, token: TOKEN });
   b.sync.disconnect();
   await join(a, b);
@@ -547,4 +550,69 @@ test("a file already found unusable is reported but not downloaded again", async
   github.version++;
   await b.sync.sync();
   assert.equal(downloads(), first + 1);
+});
+
+test("a project folder keeps files apart, travels in the link and the recovery record", async () => {
+  const github = new FakeGitHub({ project: "squirrel-tracks" });
+  const a = device(github);
+  a.store.setCell("2026-11-22", a.store.createTask("Writing"), 1, true);
+  await a.sync.connect({ repo: REPO, token: TOKEN, project: "squirrel-tracks" });
+  assert.equal(a.sync.dir, "squirrel-tracks/devices");
+  assert.equal(github.files.size, 1, "written under the project folder");
+
+  // A device that joins by link lands in the same folder and sees the data.
+  const b = device(github);
+  await join(a, b);
+  assert.equal(b.sync.settings.project, "squirrel-tracks");
+  assert.deepEqual(b.store.readDay("2026-11-22").tasks, ["Writing"]);
+
+  // The record names the folder, and restoring from it picks the project back up.
+  const record = Recovery.build(a.sync.settings);
+  assert.equal(record.folder, "squirrel-tracks/devices");
+  const c = device(github);
+  c.sync.joinFromRecord(Recovery.parse(Recovery.toJSON(record)));
+  assert.equal(c.sync.settings.project, "squirrel-tracks");
+  assert.equal(Recovery.parse(Recovery.toText(record)).folder, "squirrel-tracks/devices");
+
+  // Another project in the same repository is a different dataset with its own key.
+  const other = new FakeGitHub({ project: "other-app" });
+  const d = device(other);
+  await d.sync.connect({ repo: REPO, token: TOKEN, project: "other-app" });
+  assert.equal(d.sync.dir, "other-app/devices");
+  assert.notEqual(d.sync.settings.secret, a.sync.settings.secret);
+});
+
+test("a device on the repository root keeps devices/, and bad folder names are refused", async () => {
+  const github = new FakeGitHub({ project: "" });
+  const a = device(github);
+  await a.sync.connect({ repo: REPO, token: TOKEN, project: "" });
+  assert.equal(a.sync.dir, "devices");
+  assert.equal(a.sync.settings.project, "");
+  assert.doesNotMatch(a.sync.link("https://example.org/"), /project/);
+  assert.equal(Recovery.build(a.sync.settings).folder, "devices");
+
+  for (const bad of ["../x", "a/../b", "a b", ".", "x/"]) {
+    assert.equal(GitHubSync.validProject(bad), false, bad);
+  }
+  await assert.rejects(
+    a.sync.connect({ repo: REPO, token: TOKEN, project: "../x" }),
+    /project folder/,
+  );
+  assert.equal(
+    a.sync.joinFromHash(`#github=${REPO}&secret=${"s".repeat(22)}&project=../x`),
+    false,
+  );
+  assert.equal(Recovery.validFolder("squirrel-tracks/devices"), true);
+  assert.equal(Recovery.validFolder("../devices"), false);
+  assert.equal(Recovery.validFolder("squirrel-tracks"), false);
+});
+
+test("a new device uses the app's folder without being asked", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  assert.equal(a.sync.settings.project, "squirrel-tracks");
+  assert.equal(a.sync.dir, "squirrel-tracks/devices");
+  assert.match(a.sync.link("https://example.org/"), /project=squirrel-tracks/);
+  assert.equal(github.files.size, 1);
 });

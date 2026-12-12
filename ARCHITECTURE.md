@@ -60,14 +60,14 @@ the reminder interval, bell and volume (`ettReminderSettings`).
 
 ### GitHub sync (`web-frontend/js/github-sync.js`)
 
-`GitHubSync` stores each device's full Yjs state as one encrypted file, `devices/<deviceId>.bin`, in a
+`GitHubSync` stores each device's full Yjs state as one encrypted file, `[<project>/]devices/<deviceId>.bin`, in a
 private repository, using the REST contents API directly from the browser (api.github.com allows
 CORS, including `Authorization`, `If-None-Match` and `PUT`). Devices never write each other's files, so
 there are no write conflicts; each merges the others' files with `Y.applyUpdate`.
 
 - **Settings** (localStorage `ettGithubSync`, per device): `repo`, `secret`, `token`, `deviceId`.
   The `token` (fine-grained, one repository, Contents read/write) never leaves the device. The link
-  `…/#github=<owner/name>&secret=<secret>` carries repo and secret only, and the device asks for its own
+  `…/#github=<owner/name>&secret=<secret>[&project=<folder>]` carries repo, secret and project folder only, and the device asks for its own
   token. The fragment is not sent to servers.
 - **Encryption:** AES-GCM, key = PBKDF2-SHA256 (200k iterations) of the secret. File layout is
   `[1][12-byte IV][ciphertext]`. A file that fails to decrypt is skipped and reported (key mismatch or
@@ -80,7 +80,8 @@ there are no write conflicts; each merges the others' files with `Y.applyUpdate`
   `.ettbackup` wrapper (magic line + JSON metadata + Yjs state; bare older backups still load).
   `GitHubSync.joinFromRecord` restores settings from a record. `scripts/devices.cjs recover` merges all
   readable files (optionally as of a date/commit via the contents API `ref`) into a backup.
-- **Pull:** list `devices/` with `If-None-Match` (a 304 is cheap), download only files whose `sha` is not
+- **Project folder:** `GitHubSync.PROJECT` (`squirrel-tracks`) is the folder every new device uses, so the files are in `<project>/devices/`. `settings.project` is `""` (the repository root) only for setups from before project folders, and for links that name no folder. `GitHubSync.dir` is the folder; the recovery record's `folder` is the same path.
+- **Pull:** list the device folder with `If-None-Match` (a 304 is cheap), download only files whose `sha` is not
   already merged, decrypt, apply with origin `"github"`. A missing own file marks the device dirty so its
   existing data is published.
 - **Push:** `PUT` the own file with the last known `sha`. A 409/422 means another tab of the same device

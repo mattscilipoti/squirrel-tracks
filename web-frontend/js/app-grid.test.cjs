@@ -1013,7 +1013,11 @@ test("a sync link opened in a running tab asks for a token, or explains a bad li
 test("Change access token reopens the token form, and a successful connect closes it", async () => {
   const { tracker, elements } = fixture("2026-10-15");
   tracker.github = fakeGithub();
-  tracker.github.settings = { repo: "me/data", token: "t".repeat(30) };
+  tracker.github.settings = {
+    repo: "me/data",
+    project: "squirrel-tracks",
+    token: "t".repeat(30),
+  };
   let renders = 0;
   tracker.renderGithubDialog = () => renders++;
   elements.githubToken = { value: "", focus() {} };

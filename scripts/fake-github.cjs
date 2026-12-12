@@ -5,8 +5,14 @@ const TOKEN = "github_pat_" + "a".repeat(30);
 const REPO = "me/squirrel-data";
 
 class FakeGitHub {
-  constructor({ repo = REPO, isPrivate = true, push = true } = {}) {
+  constructor({
+    repo = REPO,
+    isPrivate = true,
+    push = true,
+    project = "squirrel-tracks",
+  } = {}) {
     Object.assign(this, { repo, isPrivate, push, files: new Map(), version: 0, shas: 0 });
+    this.dir = project ? `${project}/devices` : "devices"; // the only folder this fake serves
     this.token = TOKEN;
     this.calls = [];
     this.history = []; // one entry per commit: { sha, date, files } (files as of that commit)
@@ -50,7 +56,7 @@ class FakeGitHub {
       );
       return this.json(200, file ? [{ commit: { committer: { date: file.date } } }] : []);
     }
-    const dir = `/repos/${this.repo}/contents/devices`;
+    const dir = `/repos/${this.repo}/contents/${this.dir}`;
     const ref = parsed.searchParams.get("ref");
     let files = this.files;
     if (ref) {

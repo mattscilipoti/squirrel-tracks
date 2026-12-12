@@ -22,6 +22,9 @@ const USAGE = `Usage:
   npm run devices -- delete [owner/name] <file.bin>... | --unreadable   [--yes] [--force] [--dry-run]
   npm run devices -- recover [owner/name] [--record <file>] --out <file.ettbackup> [--at <date|commit>]
 
+Every command also takes --project <folder> for a repository that keeps each project's files in
+its own folder (<folder>/devices/). The sync link and recovery record already name it.
+
 Environment:
   GITHUB_TOKEN    required. A token with Contents read/write on the repository.
   ETT_SYNC_LINK   optional. The sync link from the app (Advanced -> Sync with GitHub -> Copy link).
@@ -52,10 +55,11 @@ function parseArgs(argv) {
     "--record": "record",
     "--out": "out",
     "--at": "at",
+    "--project": "project",
     "--help": "help",
     "-h": "help",
   };
-  const valueFlags = new Set(["record", "out", "at"]);
+  const valueFlags = new Set(["record", "out", "at", "project"]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (valueFlags.has(flagNames[arg])) {
@@ -79,13 +83,18 @@ function parseLink(text) {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   const repo = params.get("github");
   const secret = params.get("secret");
-  if (!GitHubSync.validRepo(repo) || !/^[A-Za-z0-9_-]{16,}$/.test(secret || ""))
+  const project = params.get("project") || "";
+  if (
+    !GitHubSync.validRepo(repo) ||
+    !/^[A-Za-z0-9_-]{16,}$/.test(secret || "") ||
+    !GitHubSync.validProject(project)
+  )
     return null;
-  return { repo, secret };
+  return { repo, secret, project };
 }
 
 /** A GitHubSync used only for its API calls and decryption; it never syncs a document. */
-function makeClient({ repo, token, secret, fetch }) {
+function makeClient({ repo, project = "", token, secret, fetch }) {
   const items = new Map();
   const storage = {
     getItem: (key) => items.get(key) ?? null,
@@ -96,6 +105,7 @@ function makeClient({ repo, token, secret, fetch }) {
     GitHubSync.STORAGE_KEY,
     JSON.stringify({
       repo,
+      project,
       token,
       secret: secret || "x".repeat(22),
       deviceId: "0".repeat(16),
@@ -113,7 +123,7 @@ function makeClient({ repo, token, secret, fetch }) {
 }
 
 async function listDevices(client, repo, canCheck) {
-  const dir = `/repos/${repo}/contents/${GitHubSync.DIR}`;
+  const dir = `/repos/${repo}/contents/${client.dir}`;
   const response = await client.request("GET", dir);
   if (response.status === 404) return [];
   if (!response.ok) throw client.errorFor(response, "list the device files");
@@ -131,7 +141,7 @@ async function listDevices(client, repo, canCheck) {
     };
     const commits = await client.request(
       "GET",
-      `/repos/${repo}/commits?path=${encodeURIComponent(`${GitHubSync.DIR}/${file.name}`)}&per_page=1`,
+      `/repos/${repo}/commits?path=${encodeURIComponent(`${client.dir}/${file.name}`)}&per_page=1`,
     );
     if (commits.ok)
       device.date = (await commits.json())[0]?.commit?.committer?.date || null;
@@ -198,7 +208,7 @@ async function recover({ client, repo, args, canCheck, out }) {
       out(`Using the repository as of ${at} (commit ${ref.slice(0, 8)}).`);
     }
     const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
-    const dir = `/repos/${repo}/contents/${GitHubSync.DIR}`;
+    const dir = `/repos/${repo}/contents/${client.dir}`;
     const listing = await client.request("GET", `${dir}${query}`);
     if (listing.status === 404) {
       out(
@@ -299,7 +309,11 @@ async function run({
     }
   }
   const link = record
-    ? { repo: record.repo, secret: record.secret }
+    ? {
+        repo: record.repo,
+        secret: record.secret,
+        project: GitHubSync.projectFromDir(record.folder) ?? "",
+      }
     : parseLink(env.ETT_SYNC_LINK);
   if (!record && env.ETT_SYNC_LINK && !link) {
     out(
@@ -319,7 +333,14 @@ async function run({
     return 2;
   }
   const canCheck = Boolean(link);
-  const client = makeClient({ repo, token, secret: link?.secret, fetch });
+  // A sync link names its folder (none means the old repository root); with no link the
+  // app's own folder is used.
+  const project = args.flags.project ?? (link ? link.project : GitHubSync.PROJECT);
+  if (!GitHubSync.validProject(project)) {
+    out(`"${project}" is not a valid project folder.`);
+    return 2;
+  }
+  const client = makeClient({ repo, project, token, secret: link?.secret, fetch });
 
   if (args.command === "recover") return recover({ client, repo, args, canCheck, out });
 
@@ -378,7 +399,7 @@ async function run({
     for (const device of targets.values()) {
       const response = await client.request(
         "DELETE",
-        `/repos/${repo}/contents/${GitHubSync.DIR}/${device.name}`,
+        `/repos/${repo}/contents/${client.dir}/${device.name}`,
         {
           body: {
             message: `Remove device file ${device.name.slice(0, 8)}`,

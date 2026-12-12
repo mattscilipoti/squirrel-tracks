@@ -23,7 +23,7 @@ class Recovery {
       app: "squirrel-tracks",
       appUrl,
       repo: settings.repo,
-      folder: "devices",
+      folder: settings.project ? `${settings.project}/devices` : "devices",
       secret: settings.secret,
       format: {
         version: 1,
@@ -34,6 +34,16 @@ class Recovery {
       },
       createdAt: now.toISOString(),
     };
+  }
+
+  /** "devices" or "<project>/devices", with no "." or ".." parts. */
+  static validFolder(folder) {
+    return (
+      typeof folder === "string" &&
+      folder.length <= 120 &&
+      /^([A-Za-z0-9_.-]+\/)*devices$/.test(folder) &&
+      !folder.split("/").some((part) => /^\.+$/.test(part))
+    );
   }
 
   static toJSON(record) {
@@ -80,7 +90,7 @@ class Recovery {
       throw new Error("The recovery record has no valid repository.");
     if (!/^[A-Za-z0-9_-]{16,}$/.test(record.secret || ""))
       throw new Error("The recovery record has no valid secret.");
-    if (record.folder !== "devices")
+    if (!Recovery.validFolder(record.folder))
       throw new Error("The recovery record names a folder this app version cannot use.");
     if (record.format?.version !== 1)
       throw new Error("The recovery record uses a file format this app cannot read.");

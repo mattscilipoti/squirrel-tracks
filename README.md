@@ -144,7 +144,7 @@ How it behaves:
   about once a minute. So it is not instant, but devices that are never open together still sync.
 - **Merging.** Edits from different devices are combined: bubbles from both are kept, and for a rename
   or a memo the later edit wins. Edits made offline are published when the connection returns.
-- **Each device owns one file** (`devices/<id>.bin`), so devices never overwrite each other. Every sync
+- **Each device owns one file** (`<project>/devices/<id>.bin`; `devices/<id>.bin` for older setups), so devices never overwrite each other. Every sync
   is a commit in the repository.
 - **Encryption.** Files are AES-GCM encrypted in the browser with a key derived from the secret in the
   link. Whoever can read the repository cannot read your data without that key. File sizes and
@@ -190,7 +190,7 @@ browser's old file stays there until you remove it (see below).
 
 #### Cleaning up device files
 
-Each browser that syncs leaves one file, `devices/<id>.bin`, in the repository. Files from browsers you
+Each browser that syncs leaves one file, `<project>/devices/<id>.bin` (for example `squirrel-tracks/devices/`), in the repository. New setups use `squirrel-tracks` as `<project>`, so one data repository can serve several apps; the folder travels in the sync link and the recovery record. Setups made before project folders existed keep using `devices/` at the repository root. The command-line tool follows the link or record, uses `squirrel-tracks` when it has neither, and `--project <folder>` overrides it (`--project ""` is the repository root). Files from browsers you
 no longer use, or written under a different key, can be listed and removed from the command line:
 
 ```bash

@@ -1,7 +1,7 @@
 /**
  * GitHubSync - syncs the Yjs document through a private GitHub repository.
  *
- * Each device owns one file, `devices/<deviceId>.bin`, holding the device's full Yjs state
+ * Each device owns one file, `[<project>/]devices/<deviceId>.bin`, holding the device's full Yjs state
  * encrypted with AES-GCM (key derived from a shared secret). A device only ever writes its
  * own file, so devices never overwrite each other; each one reads the others' files and
  * merges them with Yjs. Devices do not need to be open at the same time, and GitHub only
@@ -28,6 +28,8 @@ class GitHubSync {
   // joining again replaces its old file instead of leaving a stray one behind.
   static DEVICE_KEY = "ettGithubDeviceId";
   static DIR = "devices";
+  /** Every device keeps its files in <PROJECT>/devices/, so one repository can serve several apps. */
+  static PROJECT = "squirrel-tracks";
   static PUSH_DELAY_MS = 10000;
   static POLL_MS = 60000;
   static Error = GitHubSyncError;
@@ -80,7 +82,7 @@ class GitHubSync {
 
   // ── Settings ─────────────────────────────────────────────────────────────
 
-  /** { repo, secret, token, deviceId } or null when not set up. */
+  /** { repo, project, secret, token, deviceId } or null when not set up. */
   get settings() {
     try {
       const saved = JSON.parse(this.storage.getItem(GitHubSync.STORAGE_KEY));
@@ -88,6 +90,8 @@ class GitHubSync {
       if (!/^[A-Za-z0-9_-]{16,}$/.test(saved?.secret || "")) return null;
       return {
         repo: saved.repo,
+        // A folder inside the repository that names the project; "" is the repository root.
+        project: GitHubSync.validProject(saved.project) ? saved.project || "" : "",
         secret: saved.secret,
         token: typeof saved.token === "string" && saved.token ? saved.token : null,
         deviceId: /^[0-9a-f]{16}$/.test(saved.deviceId || "") ? saved.deviceId : null,
@@ -99,6 +103,37 @@ class GitHubSync {
 
   static validRepo(repo) {
     return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo || "");
+  }
+
+  /** "" (repository root) or a folder path such as "squirrel-tracks". */
+  static validProject(project) {
+    if (project === undefined || project === null || project === "") return true;
+    return (
+      typeof project === "string" &&
+      project.length <= 100 &&
+      project
+        .split("/")
+        .every((part) => /^[A-Za-z0-9_.-]+$/.test(part) && !/^\.+$/.test(part))
+    );
+  }
+
+  /** The folder holding the device files for a project. */
+  static dirFor(project) {
+    return project ? `${project}/${GitHubSync.DIR}` : GitHubSync.DIR;
+  }
+
+  /** The project a device folder belongs to, or null if it is not a device folder. */
+  static projectFromDir(dir) {
+    if (dir === GitHubSync.DIR) return "";
+    const suffix = `/${GitHubSync.DIR}`;
+    if (typeof dir !== "string" || !dir.endsWith(suffix)) return null;
+    const project = dir.slice(0, -suffix.length);
+    return project && GitHubSync.validProject(project) ? project : null;
+  }
+
+  /** This device's device-file folder, e.g. "squirrel-tracks/devices". */
+  get dir() {
+    return GitHubSync.dirFor(this.settings?.project);
   }
 
   static validToken(token) {
@@ -142,21 +177,36 @@ class GitHubSync {
    * device's secret if it has one, otherwise makes a new one. Resolves to
    * { private } so the caller can warn about a public repository.
    */
-  async connect({ repo, token }) {
+  async connect({ repo, token, project }) {
     repo = String(repo || "").trim();
     token = String(token || "").trim();
     if (!GitHubSync.validRepo(repo))
       throw new GitHubSyncError('Enter the repository as "owner/name".');
+    const existing = this.settings;
+    // Without an explicit folder a device keeps the one it has (the repository root for setups
+    // from before project folders); a new device uses the app's folder.
+    project =
+      project === undefined
+        ? existing?.repo === repo
+          ? existing.project
+          : GitHubSync.PROJECT
+        : String(project)
+            .trim()
+            .replace(/^\/+|\/+$/g, "");
+    if (!GitHubSync.validProject(project))
+      throw new GitHubSyncError(
+        "The project folder may only use letters, digits, dots, dashes, underscores and slashes.",
+      );
     if (!GitHubSync.validToken(token))
       throw new GitHubSyncError("That does not look like a GitHub access token.");
     const info = await this.verify(repo, token);
-    const existing = this.settings;
-    // The key belongs to one repository: moving to another repository means a new key, so
+    // The key belongs to one repository and project: moving to another means a new key, so
     // that (say) a development repository never shares a key with the real one.
-    const keptSecret = existing?.repo === repo ? existing.secret : null;
+    const sameDataset = existing?.repo === repo && existing.project === project;
+    const keptSecret = sameDataset ? existing.secret : null;
     // A device that has no key yet would invent its own, which cannot read the files of a
     // device that already published with a different one. It must join with that device's link.
-    if (!keptSecret && (await this.hasDeviceFiles(repo, token)))
+    if (!keptSecret && (await this.hasDeviceFiles(repo, token, project)))
       throw new GitHubSyncError(
         "This repository already holds data from another device, which this device can't read without that device's sync link. On the other device open Advanced → Sync with GitHub → Copy link, and open that link here. (Or use a new, empty repository.)",
       );
@@ -164,6 +214,7 @@ class GitHubSync {
     this.resetState();
     this.save({
       repo,
+      project,
       token,
       secret: keptSecret || this.newSecret(),
       deviceId: this.deviceId(),
@@ -183,10 +234,10 @@ class GitHubSync {
     return { private: info.private !== false };
   }
 
-  async hasDeviceFiles(repo, token) {
+  async hasDeviceFiles(repo, token, project = "") {
     const response = await this.request(
       "GET",
-      `/repos/${repo}/contents/${GitHubSync.DIR}`,
+      `/repos/${repo}/contents/${GitHubSync.dirFor(project)}`,
       { token },
     );
     if (response.status === 404) return false;
@@ -200,7 +251,9 @@ class GitHubSync {
   link(base) {
     const settings = this.settings;
     if (!settings) return null;
-    return `${base}#${new URLSearchParams({ github: settings.repo, secret: settings.secret })}`;
+    const params = { github: settings.repo, secret: settings.secret };
+    if (settings.project) params.project = settings.project;
+    return `${base}#${new URLSearchParams(params)}`;
   }
 
   /** Join from a page's location.hash. Returns true when it held a valid link. */
@@ -208,15 +261,24 @@ class GitHubSync {
     const params = new URLSearchParams(String(hash || "").replace(/^#/, ""));
     const repo = params.get("github");
     const secret = params.get("secret");
-    if (!GitHubSync.validRepo(repo) || !/^[A-Za-z0-9_-]{16,}$/.test(secret || ""))
+    const project = params.get("project") || "";
+    if (
+      !GitHubSync.validRepo(repo) ||
+      !/^[A-Za-z0-9_-]{16,}$/.test(secret || "") ||
+      !GitHubSync.validProject(project)
+    )
       return false;
     const existing = this.settings;
-    const same = existing?.repo === repo && existing?.secret === secret;
+    const same =
+      existing?.repo === repo &&
+      existing?.secret === secret &&
+      existing?.project === project;
     if (same) return true;
     this.stop();
     this.resetState();
     this.save({
       repo,
+      project,
       secret,
       token: existing?.repo === repo ? existing.token : null,
       deviceId: this.deviceId(),
@@ -232,15 +294,16 @@ class GitHubSync {
   joinFromRecord(record) {
     if (
       record?.schema !== "local-first-recovery/1" ||
-      record.folder !== GitHubSync.DIR ||
+      GitHubSync.projectFromDir(record.folder) === null ||
       record.format?.version !== 1
     )
       throw new GitHubSyncError(
         "That recovery record can't be used by this app version.",
       );
-    const ok = this.joinFromHash(
-      `#${new URLSearchParams({ github: record.repo, secret: record.secret })}`,
-    );
+    const params = { github: record.repo, secret: record.secret };
+    const project = GitHubSync.projectFromDir(record.folder);
+    if (project) params.project = project;
+    const ok = this.joinFromHash(`#${new URLSearchParams(params)}`);
     if (!ok) throw new GitHubSyncError("The recovery record is not valid.");
     // joinFromHash stops sync when the key changes; resume if we still have a token.
     if (this.isConfigured()) this.start();
@@ -379,7 +442,7 @@ class GitHubSync {
   /** Read other devices' files and merge them into the document. True if anything changed. */
   async pull() {
     const { repo, deviceId } = this.settings;
-    const dir = `/repos/${repo}/contents/${GitHubSync.DIR}`;
+    const dir = `/repos/${repo}/contents/${this.dir}`;
     const response = await this.request("GET", dir, { etag: this.etag });
     if (response.status === 304) return false;
     let files = [];
@@ -466,7 +529,7 @@ class GitHubSync {
   async push() {
     const { repo, deviceId } = this.settings;
     const name = `${deviceId}.bin`;
-    const path = `/repos/${repo}/contents/${GitHubSync.DIR}/${name}`;
+    const path = `/repos/${repo}/contents/${this.dir}/${name}`;
     for (let attempt = 0; attempt < 2; attempt++) {
       const seen = this.changeCount;
       const content = await this.encrypt(this.Y.encodeStateAsUpdate(this.doc));
