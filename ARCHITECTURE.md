@@ -71,7 +71,15 @@ there are no write conflicts; each merges the others' files with `Y.applyUpdate`
   token. The fragment is not sent to servers.
 - **Encryption:** AES-GCM, key = PBKDF2-SHA256 (200k iterations) of the secret. File layout is
   `[1][12-byte IV][ciphertext]`. A file that fails to decrypt is skipped and reported (key mismatch or
-  tampering); it never reaches the document.
+  tampering); it never reaches the document. A file whose version byte is newer than 1 is never read or
+  overwritten (`needs-update`). A device's **own** file that cannot be read is held (`own-file-unreadable`,
+  no push) until the user confirms `replaceOwnFile()`; it is never replaced silently. `lastPull`,
+  `lastPush` and `lastLocalChange` are tracked separately.
+- **Recovery:** `js/recovery.js` builds the versioned recovery record (repo, folder, secret, format
+  parameters), the masked verification challenge, reminder status (non-secret, in localStorage) and the
+  `.ettbackup` wrapper (magic line + JSON metadata + Yjs state; bare older backups still load).
+  `GitHubSync.joinFromRecord` restores settings from a record. `scripts/devices.cjs recover` merges all
+  readable files (optionally as of a date/commit via the contents API `ref`) into a backup.
 - **Pull:** list `devices/` with `If-None-Match` (a 304 is cheap), download only files whose `sha` is not
   already merged, decrypt, apply with origin `"github"`. A missing own file marks the device dirty so its
   existing data is published.
@@ -138,6 +146,7 @@ No build step. Serve with any static HTTP server (`web-frontend/start-server.sh`
 | `js/store.js`             | `DataStore` - the Yjs data layer, merging, import/export                          |
 | `js/github-sync.js`       | `GitHubSync` - encrypted sync through a private GitHub repository                 |
 | `js/sync.js`              | `PeerSync` - live pairing links and the WebRTC provider                           |
+| `js/recovery.js`          | `Recovery` - recovery record, verification challenge, backup file wrapper         |
 | `js/app-grid.js`          | `GridTaskTracker` - grid, tasks, dates, reminder, backup/import, pairing UI       |
 | `js/time-calculations.js` | Date/time utilities, interval math, activity summaries                            |
 | `js/remote-changes.js`    | `RemoteChanges` - pure diff/summary of the screen vs the store                    |

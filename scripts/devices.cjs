@@ -6,21 +6,34 @@
 //   npm run devices -- list owner/name
 //   npm run devices -- delete owner/name 0123456789abcdef.bin
 //   npm run devices -- delete owner/name --unreadable
+//   npm run devices -- recover owner/name --record recovery.json --out restored.ettbackup [--at <date|commit>]
 //
 // The token comes from the environment, never from an argument, so it stays out of shell history.
 
 const GitHubSync = require("../web-frontend/js/github-sync.js");
+globalThis.GitHubSync = GitHubSync; // recovery.js checks repository names with it, as in the browser
+const Recovery = require("../web-frontend/js/recovery.js");
+const Y = require("yjs");
+const fs = require("node:fs");
 const { webcrypto } = require("node:crypto");
 
 const USAGE = `Usage:
   npm run devices -- list   [owner/name]
   npm run devices -- delete [owner/name] <file.bin>... | --unreadable   [--yes] [--force] [--dry-run]
+  npm run devices -- recover [owner/name] [--record <file>] --out <file.ettbackup> [--at <date|commit>]
 
 Environment:
   GITHUB_TOKEN    required. A token with Contents read/write on the repository.
   ETT_SYNC_LINK   optional. The sync link from the app (Advanced -> Sync with GitHub -> Copy link).
                   It carries the repository and encryption key, so the tool can tell which device
                   files are readable. Without it, nothing can be identified as unreadable.
+
+recover:
+  Reads every device file, decrypts it with the key from --record (a saved recovery record) or
+  ETT_SYNC_LINK, merges them and writes a backup file you can import in the app (Advanced ->
+  Import). Unreadable files are reported and skipped. --at restores the repository as it was at
+  a date (e.g. 2026-11-20T18:00:00Z) or commit, to undo unwanted changes that synced everywhere.
+  Nothing in the repository is changed.
 
 delete:
   Files that cannot be decrypted (a different key, or tampered with) can be deleted freely.
@@ -36,11 +49,19 @@ function parseArgs(argv) {
     "--force": "force",
     "--unreadable": "unreadable",
     "--dry-run": "dryRun",
+    "--record": "record",
+    "--out": "out",
+    "--at": "at",
     "--help": "help",
     "-h": "help",
   };
-  for (const arg of argv) {
-    if (flagNames[arg]) parsed.flags[flagNames[arg]] = true;
+  const valueFlags = new Set(["record", "out", "at"]);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (valueFlags.has(flagNames[arg])) {
+      if (i + 1 >= argv.length) throw new Error(`${arg} needs a value`);
+      parsed.flags[flagNames[arg]] = argv[++i];
+    } else if (flagNames[arg]) parsed.flags[flagNames[arg]] = true;
     else if (arg.startsWith("-")) throw new Error(`Unknown option ${arg}`);
     else if (!parsed.command) parsed.command = arg;
     else if (GitHubSync.validRepo(arg) && !FILE_NAME.test(arg) && !parsed.repo)
@@ -140,6 +161,90 @@ function describe(device, canCheck) {
   return `  ${device.name}  ${kb}  ${when}  ${status}`;
 }
 
+/** Merge every readable device file (as of --at, if given) into one backup file. */
+async function recover({ client, repo, args, canCheck, out }) {
+  if (!canCheck) {
+    out("recover needs the key: use --record <recovery record> or set ETT_SYNC_LINK.");
+    return 2;
+  }
+  if (!args.flags.out) {
+    out("recover needs --out <file.ettbackup>.");
+    return 2;
+  }
+  try {
+    let ref = "";
+    const at = args.flags.at;
+    if (at) {
+      if (/^\d{4}-\d{2}-\d{2}/.test(at)) {
+        const until = new Date(at);
+        if (Number.isNaN(until.getTime())) {
+          out(`Do not understand the date "${at}".`);
+          return 2;
+        }
+        const response = await client.request(
+          "GET",
+          `/repos/${repo}/commits?until=${encodeURIComponent(until.toISOString())}&per_page=1`,
+        );
+        if (!response.ok) throw client.errorFor(response, "look up that date");
+        const commit = (await response.json())[0];
+        if (!commit) {
+          out(`There is no commit at or before ${at}. Nothing was written.`);
+          return 1;
+        }
+        ref = commit.sha;
+      } else {
+        ref = at;
+      }
+      out(`Using the repository as of ${at} (commit ${ref.slice(0, 8)}).`);
+    }
+    const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+    const dir = `/repos/${repo}/contents/${GitHubSync.DIR}`;
+    const listing = await client.request("GET", `${dir}${query}`);
+    if (listing.status === 404) {
+      out("There are no device files at that point. Nothing was written.");
+      return 1;
+    }
+    if (!listing.ok) throw client.errorFor(listing, "list the device files");
+    const files = (await listing.json()).filter(
+      (file) => file.type === "file" && FILE_NAME.test(file.name),
+    );
+    const doc = new Y.Doc();
+    let merged = 0;
+    for (const file of files) {
+      const content = await client.request("GET", `${dir}/${file.name}${query}`, {
+        raw: true,
+      });
+      if (!content.ok) throw client.errorFor(content, "download a device file");
+      try {
+        Y.applyUpdate(
+          doc,
+          await client.decrypt(new Uint8Array(await content.arrayBuffer())),
+        );
+        merged++;
+        out(`  merged ${file.name}`);
+      } catch {
+        out(`  skipped ${file.name} (unreadable with this key)`);
+      }
+    }
+    if (!merged) {
+      out("No file could be read with this key. Nothing was written.");
+      return 1;
+    }
+    fs.writeFileSync(
+      args.flags.out,
+      Recovery.wrapBackup(Y.encodeStateAsUpdate(doc), { app: "squirrel-tracks" }),
+    );
+    out(`Wrote ${args.flags.out} from ${merged} device file${merged === 1 ? "" : "s"}.`);
+    out(
+      "Import it in the app: Advanced -> Import. Importing merges; it does not replace.",
+    );
+    return 0;
+  } catch (error) {
+    out(`Error: ${error.message}`);
+    return 1;
+  }
+}
+
 async function run({
   argv,
   env = process.env,
@@ -159,7 +264,7 @@ async function run({
     out(USAGE);
     return args.flags.help ? 0 : 2;
   }
-  if (!["list", "delete"].includes(args.command)) {
+  if (!["list", "delete", "recover"].includes(args.command)) {
     out(`Unknown command "${args.command}".\n\n${USAGE}`);
     return 2;
   }
@@ -170,8 +275,19 @@ async function run({
     );
     return 2;
   }
-  const link = parseLink(env.ETT_SYNC_LINK);
-  if (env.ETT_SYNC_LINK && !link) {
+  let record = null;
+  if (args.flags.record) {
+    try {
+      record = Recovery.parse(fs.readFileSync(args.flags.record, "utf8"));
+    } catch (error) {
+      out(`Recovery record: ${error.message}`);
+      return 2;
+    }
+  }
+  const link = record
+    ? { repo: record.repo, secret: record.secret }
+    : parseLink(env.ETT_SYNC_LINK);
+  if (!record && env.ETT_SYNC_LINK && !link) {
     out(
       "ETT_SYNC_LINK is not a valid sync link (expected ...#github=owner/name&secret=...).",
     );
@@ -184,12 +300,14 @@ async function run({
   }
   if (link && link.repo !== repo) {
     out(
-      `ETT_SYNC_LINK is for ${link.repo}, not ${repo}. Its key would not match this repository.`,
+      `${record ? "The recovery record" : "ETT_SYNC_LINK"} is for ${link.repo}, not ${repo}. Its key would not match this repository.`,
     );
     return 2;
   }
   const canCheck = Boolean(link);
   const client = makeClient({ repo, token, secret: link?.secret, fetch });
+
+  if (args.command === "recover") return recover({ client, repo, args, canCheck, out });
 
   try {
     const devices = await listDevices(client, repo, canCheck);

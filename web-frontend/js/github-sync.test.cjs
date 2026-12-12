@@ -199,7 +199,7 @@ test("a device with a different key cannot read the data and says so", async () 
   await stranger.sync.connect({ repo: REPO, token: TOKEN });
   assert.deepEqual(stranger.store.readDay("2026-11-22").tasks, []);
   assert.equal(stranger.sync.status().state, "error");
-  assert.match(stranger.sync.status().message, /decrypted/);
+  assert.match(stranger.sync.status().message, /could not be (decrypted|read)/);
 });
 
 test("a new device cannot invent its own key for a repository that already has data", async () => {
@@ -233,6 +233,12 @@ test("a device that set up with the wrong key recovers by joining with the right
 
   b.sync.disconnect(); // what the user does, then opens A's link
   await join(a, b);
+  // B's own file is unreadable under A's key: it is held, not silently overwritten.
+  assert.equal(b.sync.status().state, "own-file-unreadable");
+  const before = [...github.files.values()].map((f) => f.sha).sort();
+  await b.sync.sync();
+  assert.deepEqual([...github.files.values()].map((f) => f.sha).sort(), before);
+  await b.sync.replaceOwnFile(); // the user's explicit choice
   await a.sync.sync();
   for (const d of [a, b]) {
     assert.equal(d.sync.status().state, "ok");
@@ -399,4 +405,112 @@ test("reconnecting to the same repository keeps its key", async () => {
   const secret = a.sync.settings.secret;
   await a.sync.connect({ repo: REPO, token: TOKEN }); // e.g. pasting a renewed token
   assert.equal(a.sync.settings.secret, secret);
+});
+
+test("a newer-version file is never read as ours or overwritten", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  a.store.createTask("Writing");
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  const name = `${a.sync.settings.deviceId}.bin`;
+  const file = github.files.get(name);
+  file.bytes = Uint8Array.from(file.bytes);
+  file.bytes[0] = 2;
+  file.sha = "newer-sha";
+  github.version++;
+  a.store.createTask("More");
+  await a.sync.sync();
+  assert.equal(a.sync.status().state, "needs-update");
+  assert.equal(github.files.get(name).sha, "newer-sha", "left alone");
+  await a.sync.replaceOwnFile(); // not allowed for a newer file
+  assert.equal(github.files.get(name).sha, "newer-sha");
+});
+
+test("last push, pull and local change are tracked separately", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  assert.equal(a.sync.lastPush, null);
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  assert.ok(a.sync.lastPull && a.sync.lastPush);
+  assert.equal(a.sync.lastLocalChange, null);
+  a.store.createTask("Edit");
+  assert.ok(a.sync.lastLocalChange);
+});
+
+test("the own-file message says whether this device's key or the file is at fault", async () => {
+  const github = new FakeGitHub();
+  const X = "x".repeat(22);
+  const Z = "z".repeat(22);
+  const b = device(github);
+  const a = device(github);
+  b.sync.joinFromHash(`#github=${REPO}&secret=${X}`);
+  await b.sync.connect({ repo: REPO, token: TOKEN }); // B's file under X
+  a.sync.joinFromHash(`#github=${REPO}&secret=${Z}`);
+  await a.sync.connect({ repo: REPO, token: TOKEN }); // A's file under Z
+
+  // B moves to a third key: it can read nothing, its own file included.
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`);
+  await b.sync.sync();
+  let status = b.sync.status();
+  assert.equal(status.state, "own-file-unreadable");
+  assert.equal(status.canReplace, false);
+  assert.match(status.message, /key does not match/);
+
+  // B takes A's key: A's file reads, only B's own old file is stale.
+  b.sync.joinFromHash(`#github=${REPO}&secret=${Z}`);
+  await b.sync.sync();
+  status = b.sync.status();
+  assert.equal(status.canReplace, true);
+  assert.match(status.message, /this device's key is right/i);
+
+  // A, meanwhile, can read itself but not B's file: it blames the other device.
+  await a.sync.sync();
+  assert.match(a.sync.status().message, /saved under a different key than this device's/);
+});
+
+test("restoring from a recovery record resumes syncing when a token is already saved", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  const b = device(github);
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`); // a different secret
+  b.sync.save({ ...b.sync.settings, token: TOKEN });
+  b.sync.start();
+  const record = {
+    schema: "local-first-recovery/1",
+    folder: "devices",
+    format: { version: 1 },
+    repo: REPO,
+    secret: a.sync.settings.secret,
+  };
+  b.sync.joinFromRecord(record);
+  assert.equal(b.sync.running, true, "sync was restarted after the key changed");
+  b.sync.stop();
+});
+
+test("a failed confirmed replace does not leave the replace permission behind", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  const b = device(github);
+  b.store.createTask("Mine");
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  b.sync.joinFromHash(`#github=${REPO}&secret=${"y".repeat(22)}`);
+  await b.sync.connect({ repo: REPO, token: TOKEN });
+  b.sync.disconnect();
+  await join(a, b);
+  assert.equal(b.sync.status().state, "own-file-unreadable");
+
+  const realFetch = b.sync.fetch;
+  b.sync.fetch = (url, options = {}) =>
+    options.method === "PUT"
+      ? Promise.resolve({
+          ok: false,
+          status: 500,
+          json: async () => ({}),
+          headers: new Map(),
+        })
+      : realFetch(url, options);
+  await b.sync.replaceOwnFile();
+  assert.equal(b.sync.replaceOwn, false);
+  b.sync.fetch = realFetch;
 });

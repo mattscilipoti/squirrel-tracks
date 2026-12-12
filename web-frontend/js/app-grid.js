@@ -110,11 +110,18 @@ class GridTaskTracker {
   syncStatusInfo() {
     const github = this.github?.status();
     const peers = this.sync?.isPaired() ? this.sync.peerCount : 0;
-    if (github?.state === "error")
-      return { state: "error", icon: "⚠", message: github.message };
+    if (["error", "own-file-unreadable", "needs-update"].includes(github?.state))
+      return { state: github.state, icon: "⚠", message: github.message };
     if (github?.state === "needs-token")
       return { state: "needs-token", icon: "⚠", message: github.message };
-    if (peers > 0 || !github || github.state === "off") return this.peerStatusInfo();
+    if (peers > 0 || !github || github.state === "off") {
+      const info = this.peerStatusInfo();
+      // Nothing is syncing: say so, and say how to start.
+      if (info.state === "local-only" && github)
+        info.message =
+          "Saved on this device only. To sync, use Advanced → Sync with GitHub, or open a sync link from your other device.";
+      return info;
+    }
     if (github.state === "offline")
       return {
         state: "offline",
@@ -171,6 +178,25 @@ class GridTaskTracker {
     this.renderSyncStatus();
   }
 
+  /** A sync link was opened in this already-running tab. */
+  handleSyncLink({ problem = false } = {}) {
+    this.renderSyncStatus();
+    if (problem) return this.showSyncLinkProblem();
+    if (this.github?.needsToken()) this.openGithubDialog();
+    else this.renderGithubDialog();
+  }
+
+  showSyncLinkProblem() {
+    this.showRemoteNotice(
+      "That sync link was not used",
+      [
+        "It looks incomplete or damaged. Copy the full link again from your other device (Advanced → Sync with GitHub → Copy link) and open it in a new tab.",
+        "Or use Restore from a recovery record in Advanced → Sync with GitHub.",
+      ],
+      { problem: true },
+    );
+  }
+
   // ── GitHub sync dialog ──────────────────────────────────────────────────────
 
   openGithubDialog() {
@@ -179,6 +205,7 @@ class GridTaskTracker {
   }
 
   closeGithubDialog() {
+    this.changingToken = false;
     document.getElementById("githubModal").classList.add("hidden");
     document.getElementById("githubToken").value = "";
   }
@@ -187,11 +214,12 @@ class GridTaskTracker {
     const dialog = document.getElementById("githubModal");
     if (!dialog || dialog.classList.contains("hidden") || !this.github) return;
     const settings = this.github.settings;
-    const connected = Boolean(settings?.token);
+    const connected = Boolean(settings?.token) && !this.changingToken;
     document.getElementById("githubSetup").hidden = connected;
     document.getElementById("githubConnected").hidden = !connected;
     document.getElementById("githubPublicWarning").hidden = !this.githubPublic;
     document.getElementById("githubJoinNote").hidden = !(settings && !settings.token);
+    document.getElementById("githubTokenNote").hidden = !this.changingToken;
     if (!connected) {
       const repoInput = document.getElementById("githubRepo");
       if (settings && !repoInput.value) repoInput.value = settings.repo;
@@ -199,12 +227,122 @@ class GridTaskTracker {
     }
     document.getElementById("githubRepoName").textContent = settings.repo;
     document.getElementById("githubStatus").textContent = this.github.status().message;
-    const last = this.github.lastSuccess;
-    document.getElementById("githubLastSync").textContent = last
-      ? `Last synced ${last.toLocaleString()}`
-      : "Not synced yet";
+    const when = (time) => (time ? time.toLocaleString() : "never");
+    const checked = this.github.lastAttempt
+      ? ` Last checked ${this.github.lastAttempt.toLocaleTimeString()}.`
+      : "";
+    document.getElementById("githubLastSync").textContent = this.github.lastSuccess
+      ? `Last pulled ${when(this.github.lastPull)}; last published ${when(this.github.lastPush)}; last edit here ${when(this.github.lastLocalChange)}.${checked}`
+      : `Not synced yet.${checked}`;
+    const state = this.github.status().state;
+    const ownProblem = state === "own-file-unreadable" || state === "needs-update";
+    document.getElementById("githubOwnProblem").hidden = !ownProblem;
+    document.getElementById("githubReplaceBtn").hidden =
+      state !== "own-file-unreadable" || this.github.status().canReplace === false;
+    document.getElementById("githubOwnProblemText").textContent = ownProblem
+      ? this.github.status().message
+      : "";
+    this.renderRecoverySection();
     document.getElementById("githubLink").value =
       this.github.link(`${location.origin}${location.pathname}`) || "";
+  }
+
+  // ── Recovery record ─────────────────────────────────────────────────────────
+
+  recoveryRecord() {
+    return Recovery.build(this.github.settings, {
+      appUrl: `${location.origin}${location.pathname}`,
+    });
+  }
+
+  renderRecoverySection() {
+    const status = Recovery.status(localStorage);
+    document.getElementById("recoveryStatus").textContent = status.verifiedAt
+      ? `Confirmed saved on ${new Date(status.verifiedAt).toLocaleDateString()}.`
+      : "Not saved yet: without it, losing every device means losing your data.";
+    document
+      .getElementById("recoveryStatus")
+      .classList.toggle("setup-error", !status.verifiedAt);
+  }
+
+  downloadRecoveryRecord() {
+    const record = this.recoveryRecord();
+    this.download(
+      new Blob([Recovery.toJSON(record)], { type: "application/json" }),
+      `squirrel-tracks-recovery-${TimeCalculations.localDate(new Date())}.json`,
+    );
+  }
+
+  async copyRecoveryText() {
+    try {
+      await navigator.clipboard.writeText(Recovery.toText(this.recoveryRecord()));
+    } catch {
+      alert("Could not copy. Use Download record instead.");
+    }
+  }
+
+  startRecoveryVerify() {
+    const { secret } = this.github.settings;
+    this.recoveryPositions = Recovery.challenge(secret, (max) =>
+      Math.floor(Math.random() * max),
+    );
+    document.getElementById("recoveryPrompt").textContent =
+      `From your saved copy, enter characters number ${this.recoveryPositions.join(", ")} of the secret, in order:`;
+    document.getElementById("recoveryAnswer").value = "";
+    document.getElementById("recoveryError").hidden = true;
+    document.getElementById("recoveryVerify").hidden = false;
+  }
+
+  checkRecoveryAnswer() {
+    const { secret } = this.github.settings;
+    const error = document.getElementById("recoveryError");
+    if (
+      !Recovery.checkAnswer(
+        secret,
+        this.recoveryPositions,
+        document.getElementById("recoveryAnswer").value,
+      )
+    ) {
+      error.textContent = "Those characters don't match. Check your saved copy.";
+      error.hidden = false;
+      return;
+    }
+    Recovery.markVerified(localStorage);
+    document.getElementById("recoveryVerify").hidden = true;
+    this.renderRecoverySection();
+  }
+
+  snoozeRecovery() {
+    Recovery.snooze(localStorage);
+    this.closeGithubDialog();
+  }
+
+  async restoreFromRecord() {
+    const error = document.getElementById("recoveryRestoreError");
+    error.hidden = true;
+    try {
+      const file = document.getElementById("recoveryFile").files?.[0];
+      const text = file
+        ? await file.text()
+        : document.getElementById("recoveryPaste").value;
+      this.github.joinFromRecord(Recovery.parse(text));
+      document.getElementById("recoveryPaste").value = "";
+      document.getElementById("githubRepo").value = this.github.settings.repo;
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+    }
+    this.renderGithubDialog();
+  }
+
+  async replaceOwnGithubFile() {
+    if (
+      !confirm(
+        "Replace this device's file in the repository? Anything only that file contained will be lost from the repository (the data on this device is kept). This can't be undone.",
+      )
+    )
+      return;
+    await this.github.replaceOwnFile();
   }
 
   async connectGithub() {
@@ -219,6 +357,7 @@ class GridTaskTracker {
         token: token.value,
       });
       this.githubPublic = !result.private;
+      this.changingToken = false;
       token.value = "";
     } catch (problem) {
       error.textContent = problem.message || "Could not connect to GitHub.";
@@ -228,6 +367,16 @@ class GridTaskTracker {
       this.renderSyncStatus();
       this.renderGithubDialog();
     }
+  }
+
+  /** Show the token form again for a device that is already set up (token renewed or revoked). */
+  changeGithubToken() {
+    this.changingToken = true;
+    // Always show the repository this device is set up with, whatever the field held before.
+    const settings = this.github.settings;
+    if (settings) document.getElementById("githubRepo").value = settings.repo;
+    this.renderGithubDialog();
+    document.getElementById("githubToken").focus?.();
   }
 
   async copyGithubLink() {
@@ -240,7 +389,21 @@ class GridTaskTracker {
   }
 
   async githubSyncNow() {
-    await this.github.sync();
+    const button = document.getElementById("githubSyncNowBtn");
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = "Syncing…";
+    const started = Date.now();
+    try {
+      await this.github.sync();
+      // A round can finish in a blink; keep the label long enough to be seen.
+      const rest = 600 - (Date.now() - started);
+      if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+      this.renderGithubDialog();
+    }
   }
 
   disconnectGithub() {
@@ -605,6 +768,16 @@ class GridTaskTracker {
     document
       .getElementById("githubDisconnectBtn")
       .addEventListener("click", () => this.disconnectGithub());
+    const onClick = (id, handler) =>
+      document.getElementById(id).addEventListener("click", handler);
+    onClick("githubChangeTokenBtn", () => this.changeGithubToken());
+    onClick("githubReplaceBtn", () => this.replaceOwnGithubFile());
+    onClick("recoveryDownloadBtn", () => this.downloadRecoveryRecord());
+    onClick("recoveryCopyBtn", () => this.copyRecoveryText());
+    onClick("recoveryStartVerifyBtn", () => this.startRecoveryVerify());
+    onClick("recoveryCheckBtn", () => this.checkRecoveryAnswer());
+    onClick("recoverySnoozeBtn", () => this.snoozeRecovery());
+    onClick("recoveryRestoreBtn", () => this.restoreFromRecord());
 
     // Pairing
     document
@@ -1532,7 +1705,14 @@ class GridTaskTracker {
   exportBackup() {
     this.saveDayFields();
     this.download(
-      new Blob([this.store.encodeState()], { type: "application/octet-stream" }),
+      new Blob(
+        [
+          Recovery.wrapBackup(this.store.encodeState(), {
+            version: globalThis.APP_VERSION?.commit || "",
+          }),
+        ],
+        { type: "application/octet-stream" },
+      ),
       `squirrel-tracks-${TimeCalculations.localDate(new Date())}.ettbackup`,
     );
   }
@@ -1545,8 +1725,11 @@ class GridTaskTracker {
       const rows = JSON.parse(new TextDecoder().decode(bytes));
       summary = `Imported ${this.store.importSupabaseExport(rows)} days.`;
     } else {
-      this.store.applyState(bytes);
-      summary = "Backup merged.";
+      const { meta, state } = Recovery.unwrapBackup(bytes);
+      this.store.applyState(state);
+      summary = meta?.createdAt
+        ? `Backup from ${new Date(meta.createdAt).toLocaleString()} merged.`
+        : "Backup merged.";
     }
     clearTimeout(this.remoteRefreshTimer);
     this.loadDay(this.date);
@@ -1591,5 +1774,8 @@ window.addEventListener?.("app-store-ready", (event) => {
     event.detail.github,
   );
   // Arrived from a sync link: ask for this device's token straight away.
+  if (event.detail.linkProblem) window.tracker.showSyncLinkProblem();
   if (window.tracker.github?.needsToken()) window.tracker.openGithubDialog();
+  else if (window.tracker.github?.isConfigured() && Recovery.due(localStorage))
+    window.tracker.openGithubDialog();
 });

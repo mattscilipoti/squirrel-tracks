@@ -28,7 +28,7 @@ npm run vendor                             # rebuild web-frontend/vendor/yjs.js 
 ## Architecture
 
 - Scripts load as classic `<script>` tags in order from `index.html`: `version.js`,
-  `remote-changes.js`, `time-calculations.js`, `store.js`, `sync.js`, `github-sync.js`, `app-grid.js`. They share
+  `remote-changes.js`, `time-calculations.js`, `store.js`, `sync.js`, `github-sync.js`, `recovery.js`, `app-grid.js`. They share
   top-level globals; when adding a cross-file global, also declare it in
   `eslint.config.mjs`. The one module script in `index.html` imports the vendored
   `vendor/yjs.js`, opens the store, starts `PeerSync` and `GitHubSync` (joining from `#pair=` / `#github=`), and dispatches

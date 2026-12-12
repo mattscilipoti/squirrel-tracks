@@ -62,8 +62,14 @@ class GitHubSync {
     this.ownSha = null;
     this.known = new Map(); // file name -> sha already merged (or written by us)
     this.undecryptable = new Set();
+    this.newer = new Set(); // files written by a newer version of the app
+    this.replaceOwn = false; // the user confirmed replacing our own unreadable file
     this.error = null;
     this.lastSuccess = null;
+    this.lastPull = null;
+    this.lastPush = null;
+    this.lastLocalChange = null;
+    this.lastAttempt = null; // end of the latest round, successful or not
     this.keyPromise = null;
     // Devices set up before the id had its own storage key kept it inside the settings.
     const legacyId = this.settings?.deviceId;
@@ -217,6 +223,29 @@ class GitHubSync {
     return true;
   }
 
+  /**
+   * Restore the key and repository from a recovery record (see recovery.js), with no link.
+   * A record carries the key, so the "repository already holds data" refusal does not apply.
+   * Keeps an existing token for the same repository; otherwise a new token is asked for.
+   */
+  joinFromRecord(record) {
+    if (
+      record?.schema !== "local-first-recovery/1" ||
+      record.folder !== GitHubSync.DIR ||
+      record.format?.version !== 1
+    )
+      throw new GitHubSyncError(
+        "That recovery record can't be used by this app version.",
+      );
+    const ok = this.joinFromHash(
+      `#${new URLSearchParams({ github: record.repo, secret: record.secret })}`,
+    );
+    if (!ok) throw new GitHubSyncError("The recovery record is not valid.");
+    // joinFromHash stops sync when the key changes; resume if we still have a token.
+    if (this.isConfigured()) this.start();
+    return true;
+  }
+
   /** Forget the repository, key and token on this device. Data stays. */
   disconnect() {
     this.stop();
@@ -231,8 +260,13 @@ class GitHubSync {
     this.ownSha = null;
     this.known.clear();
     this.undecryptable.clear();
+    this.newer.clear();
+    this.replaceOwn = false;
     this.error = null;
     this.lastSuccess = null;
+    this.lastPull = null;
+    this.lastPush = null;
+    this.lastLocalChange = null;
     this.dirty = false;
   }
 
@@ -316,7 +350,8 @@ class GitHubSync {
     const status = response.status;
     let message;
     if (status === 401) {
-      message = "GitHub rejected the access token (wrong, expired or revoked).";
+      message =
+        "GitHub rejected the access token (wrong, expired or revoked). Make a new one, then open Advanced → Sync with GitHub → Change access token.";
     } else if (status === 403) {
       message =
         response.headers.get("X-RateLimit-Remaining") === "0"
@@ -362,13 +397,20 @@ class GitHubSync {
 
     let changed = false;
     this.undecryptable.clear();
+    this.newer.clear();
     for (const file of files) {
       if (this.known.get(file.name) === file.sha) continue;
       const content = await this.request("GET", `${dir}/${file.name}`, { raw: true });
       if (!content.ok) throw this.errorFor(content, "download a synced file");
       let state;
       try {
-        state = await this.decrypt(new Uint8Array(await content.arrayBuffer()));
+        const bytes = new Uint8Array(await content.arrayBuffer());
+        if (bytes[0] > 1) {
+          // Written by a newer version of the app: never read it as ours, never overwrite it.
+          this.newer.add(file.name);
+          continue;
+        }
+        state = await this.decrypt(bytes);
       } catch {
         this.undecryptable.add(file.name);
         continue;
@@ -377,10 +419,37 @@ class GitHubSync {
       this.known.set(file.name, file.sha);
       changed = true;
     }
-    // Our own file is ours to replace: if we cannot read it, it was written under another
-    // key (this device set up on its own before joining with the right link), so republish.
-    if (this.undecryptable.delete(`${deviceId}.bin`)) this.dirty = true;
+    // We never overwrite our own file silently: if we cannot read it, it was written under
+    // another key (or by a newer app), and it may hold data nothing else has. Publishing is
+    // held back until the user confirms with replaceOwnFile().
+    if (this.replaceOwn && this.undecryptable.delete(`${deviceId}.bin`))
+      this.dirty = true;
+    this.lastPull = this.now();
     return changed;
+  }
+
+  /** Our own published file exists but cannot be used: { reason: "key" | "newer" } or null. */
+  ownFileProblem() {
+    const name = `${this.settings?.deviceId}.bin`;
+    if (this.newer.has(name)) return { reason: "newer" };
+    if (this.undecryptable.has(name)) return { reason: "key" };
+    return null;
+  }
+
+  /**
+   * The user's explicit choice to publish over our own unreadable file. Whatever it holds is
+   * lost from the repository (this device's data is not). Never for a newer-app file.
+   */
+  async replaceOwnFile() {
+    if (this.ownFileProblem()?.reason !== "key") return;
+    this.replaceOwn = true;
+    this.undecryptable.delete(`${this.settings.deviceId}.bin`);
+    this.dirty = true;
+    // If a round is already running, it is queued and needs the flag; otherwise this round
+    // is the one the user confirmed, so the flag must not outlive it (even when the push fails).
+    const queued = this.busy;
+    await this.sync();
+    if (!queued) this.replaceOwn = false;
   }
 
   /** Publish this device's full state to its own file. */
@@ -402,6 +471,8 @@ class GitHubSync {
         this.ownSha = written.content.sha;
         this.known.set(name, this.ownSha);
         if (this.changeCount === seen) this.dirty = false;
+        this.replaceOwn = false;
+        this.lastPush = this.now();
         return;
       }
       // Our idea of the file's version was stale (another tab of this device wrote it).
@@ -426,7 +497,7 @@ class GitHubSync {
     this.notify();
     try {
       await this.pull();
-      if (this.dirty) await this.push();
+      if (this.dirty && !this.ownFileProblem()) await this.push();
       this.error = null;
       this.lastSuccess = this.now();
     } catch (error) {
@@ -434,6 +505,7 @@ class GitHubSync {
         error instanceof GitHubSyncError ? error : new GitHubSyncError(String(error));
     } finally {
       this.busy = false;
+      this.lastAttempt = this.now();
       this.notify();
       if (this.again) {
         this.again = false;
@@ -456,6 +528,7 @@ class GitHubSync {
       if (origin === "github") return;
       this.changeCount++;
       this.dirty = true;
+      this.lastLocalChange = this.now();
       this.schedulePush();
     };
     this.doc.on("update", this.onUpdate);
@@ -485,24 +558,65 @@ class GitHubSync {
 
   // ── Status ───────────────────────────────────────────────────────────────
 
-  /** { state, message }: off, needs-token, syncing, ok, offline or error. */
+  /** { state, message }: off, needs-token, syncing, ok, offline, error, needs-update or own-file-unreadable. */
   status() {
     const settings = this.settings;
     if (!settings) return { state: "off", message: "" };
     if (!settings.token)
       return {
         state: "needs-token",
-        message: "Enter your GitHub access token to start syncing.",
+        message:
+          "This device has your sync link but no access token, so it is not syncing yet. Open Advanced → Sync with GitHub and enter a token.",
       };
     if (this.error)
       return this.error.kind === "network"
         ? { state: "offline", message: this.error.message }
         : { state: "error", message: this.error.message };
+    const own = this.ownFileProblem();
+    if (own?.reason === "newer")
+      return {
+        state: "needs-update",
+        message:
+          "This device's synced file was written by a newer version of the app. Update the app (reload the page, or reinstall it) to keep syncing. Nothing was overwritten.",
+      };
+    if (own) {
+      // Do other devices' files read with this key? If so the key is right and only our old
+      // file is stale; if none do, this device's key is probably the wrong one.
+      const ownName = `${this.settings.deviceId}.bin`;
+      const othersRead = [...this.known.keys()].some((name) => name !== ownName);
+      const othersFail = [...this.undecryptable].some((name) => name !== ownName);
+      if (othersFail && !othersRead)
+        return {
+          state: "own-file-unreadable",
+          canReplace: false,
+          message:
+            "This device's key does not match this repository: it can't read this device's file or any other device's. Don't replace anything yet. Open the sync link from your first device here, or use Restore from a recovery record (Advanced → Sync with GitHub). Once the right key is in place, this device can republish its data.",
+        };
+      return {
+        state: "own-file-unreadable",
+        canReplace: true,
+        message: othersRead
+          ? "This device's key is right (other devices' files read fine), but its own file in the repository was written under a different key, so nothing is being published from here. Open Advanced → Sync with GitHub and choose Replace this device's file: this device's data is kept and republished."
+          : "This device's own file in the repository can't be read with this device's key, and no other device has published, so the key can't be checked. If you are sure this is the right key, open Advanced → Sync with GitHub and choose Replace this device's file; otherwise open the right sync link first.",
+      };
+    }
+    if (this.newer.size)
+      return {
+        state: "needs-update",
+        message:
+          "Another device saved data with a newer version of the app. Update the app (reload the page) to read it.",
+      };
     if (this.undecryptable.size) {
       const names = [...this.undecryptable].slice(0, 3).join(", ");
+      // Our own file reads fine, so this device's key is the one that wrote it: the other
+      // device is the one with a different key.
+      const ownReadable =
+        Boolean(this.ownSha) && !this.undecryptable.has(`${this.settings.deviceId}.bin`);
       return {
         state: "error",
-        message: `Data from another device could not be decrypted (${names}): its encryption key differs. Open the sync link from your first device here. If that device is gone, delete the file in the repository on GitHub.`,
+        message: ownReadable
+          ? `Another device's data could not be read (${names}): it was saved under a different key than this device's. On that device, open the sync link from this device (Advanced → Sync with GitHub → Copy link). Only if that device is gone for good, delete its file in the repository on GitHub.`
+          : `Data from another device could not be decrypted (${names}): this device's key probably differs. Open the sync link from your first device here (or use Restore from a recovery record in Advanced → Sync with GitHub). Only if that device is gone for good, delete its file in the repository on GitHub.`,
       };
     }
     if (this.busy || !this.lastSuccess)

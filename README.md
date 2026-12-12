@@ -87,7 +87,7 @@ to access these actions; existing confirmations and tooltips remain in place.
 | Export CSV            | Download task totals and activity summaries for the selected day.                                                                     |
 | Sync with GitHub      | Sync this device with your others through a private GitHub repository (encrypted). See [Syncing your devices](#syncing-your-devices). |
 | Live pairing          | Advanced: direct live sync between devices that are open together; needs a signaling server of your own.                              |
-| Back up               | Download all days and tasks as an `.ettbackup` file.                                                                                  |
+| Back up               | Download all days and tasks as an `.ettbackup` file (with the date it was made).                                                      |
 | Import                | Merge an `.ettbackup` file, or a Supabase export `.json`, into this browser's data. Nothing is overwritten or removed.                |
 | Resume auto-centering | Appears during the two-minute manual-scroll pause; immediately center on now and resume automatic centering.                          |
 
@@ -210,6 +210,30 @@ npm run devices -- delete you/nut-ledger 0123456789abcdef.bin --force   # remove
   to a device whose latest data other devices may not have merged yet, so deleting it needs `--force`;
   make sure every device has synced first.
 - `--dry-run` shows what would be deleted; `--yes` skips the typed confirmation.
+
+### Recovery record and restoring
+
+The synced files can only be read with the encryption secret. After you connect, the Sync with GitHub
+dialog asks you to **Download record** (or **Copy as text**) and keep it in a password manager, then
+**confirm** by typing a few characters of the secret from your saved copy. The app reminds you again every
+90 days until confirmed, and you can snooze the reminder for a week.
+
+- **Lost every device?** Make a new access token, open the app, and under **Restore from a recovery
+  record** in the Sync with GitHub dialog choose the saved file (or paste it), then enter the token.
+- **A device's own file can't be read** (it was written under another key, or by a newer app): the device
+  stops publishing and says so. It never overwrites that file on its own; **Replace this device's file**
+  asks first and names what is lost. For a newer-app file, update the app instead.
+- **Recover from a terminal**, without a browser, or go back to before unwanted changes synced everywhere:
+
+```bash
+npm run devices -- recover you/nut-ledger --record recovery.json --out restored.ettbackup
+npm run devices -- recover you/nut-ledger --record recovery.json --out older.ettbackup --at 2026-11-20T18:00:00Z
+```
+
+Then **Advanced → Import** the file. It reads, merges and writes a backup; it never changes the
+repository. `--at` takes a date or a commit.
+
+- Backups (`.ettbackup`) now record when and by which version they were made. Older backups still import.
 
 #### Live pairing (advanced, optional, currently switched off)
 

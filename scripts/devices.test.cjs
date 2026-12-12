@@ -233,3 +233,126 @@ test("misuse of delete is explained and deletes nothing", async () => {
   assert.match(nothing.output, /Nothing to delete/);
   assert.equal(github.files.size, 3);
 });
+
+// ── recover ────────────────────────────────────────────────────────────────
+
+const os = require("node:os");
+const fsp = require("node:fs");
+const pathLib = require("node:path");
+const Recovery = require("../web-frontend/js/recovery.js");
+
+function tempDir() {
+  return fsp.mkdtempSync(pathLib.join(os.tmpdir(), "ett-recover-"));
+}
+
+function readBackup(file) {
+  const { meta, state } = Recovery.unwrapBackup(new Uint8Array(fsp.readFileSync(file)));
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  return { meta, store: new DataStore(Y, doc) };
+}
+
+test("recover merges every readable device file into a backup and changes nothing", async () => {
+  const { github, link } = await scenario();
+  const dir = tempDir();
+  const out = pathLib.join(dir, "restored.ettbackup");
+  const before = [...github.files.values()].map((f) => f.sha).sort();
+  const result = await runCli(["recover", REPO, "--out", out], {
+    github,
+    env: { ETT_SYNC_LINK: link },
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /skipped .*unreadable/);
+  assert.match(result.output, /Wrote .* from 2 device files/);
+  const { meta, store } = readBackup(out);
+  assert.ok(meta.createdAt);
+  assert.deepEqual(store.readDay("2026-11-22").tasks, []);
+  assert.deepEqual([...github.files.values()].map((f) => f.sha).sort(), before);
+});
+
+test("recover works from a recovery record file and refuses a wrong key", async () => {
+  const { github, link } = await scenario();
+  const dir = tempDir();
+  const secret = new URLSearchParams(link.slice(link.indexOf("#") + 1)).get("secret");
+  const record = pathLib.join(dir, "record.json");
+  fsp.writeFileSync(record, Recovery.toJSON(Recovery.build({ repo: REPO, secret })));
+  const out = pathLib.join(dir, "ok.ettbackup");
+  const ok = await runCli(["recover", "--record", record, "--out", out], { github });
+  assert.equal(ok.code, 0, ok.output);
+
+  const wrong = pathLib.join(dir, "wrong.json");
+  fsp.writeFileSync(
+    wrong,
+    Recovery.toJSON(Recovery.build({ repo: REPO, secret: "q".repeat(22) })),
+  );
+  const bad = await runCli(
+    ["recover", "--record", wrong, "--out", pathLib.join(dir, "no")],
+    {
+      github,
+    },
+  );
+  assert.equal(bad.code, 1);
+  assert.match(bad.output, /No file could be read/);
+  assert.equal(fsp.existsSync(pathLib.join(dir, "no")), false);
+
+  assert.equal((await runCli(["recover", "--out", out], { github })).code, 2);
+  assert.equal(
+    (await runCli(["recover", "--record", pathLib.join(dir, "missing")], { github }))
+      .code,
+    2,
+  );
+});
+
+test("recover --at returns the repository as it was at an older date or commit", async () => {
+  const github = new FakeGitHub();
+  const times = ["2026-11-20T10:00:00Z", "2026-11-21T10:00:00Z", "2026-11-22T10:00:00Z"];
+  let step = 0;
+  github.now = () => new Date(times[Math.min(step, times.length - 1)]);
+  const doc = new Y.Doc();
+  const store = new DataStore(Y, doc, { idFactory: () => `h${++ids}` });
+  const sync = new GitHubSync({
+    Y,
+    doc,
+    storage: memoryStorage(),
+    fetch: github.fetch,
+    autoSchedule: false,
+  });
+  store.createTask("Good data");
+  await sync.connect({ repo: REPO, token: TOKEN }); // commit on the 20th
+  step = 1;
+  store.createTask("Mistake");
+  await sync.sync(); // commit on the 21st
+  step = 2;
+  const link = sync.link("https://example.org/");
+  const env = { ETT_SYNC_LINK: link };
+  const dir = tempDir();
+
+  const head = pathLib.join(dir, "head.ettbackup");
+  await runCli(["recover", "--out", head], { github, env });
+  const tasksOf = (file) =>
+    [...readBackup(file).store.taskNames.values()].map((v) => JSON.parse(v).name).sort();
+  assert.deepEqual(tasksOf(head), ["Good data", "Mistake"]);
+
+  const old = pathLib.join(dir, "old.ettbackup");
+  const byDate = await runCli(["recover", "--out", old, "--at", "2026-11-20T23:00:00Z"], {
+    github,
+    env,
+  });
+  assert.equal(byDate.code, 0, byDate.output);
+  assert.deepEqual(tasksOf(old), ["Good data"]);
+
+  const sha = github.history[0].sha;
+  const old2 = pathLib.join(dir, "old2.ettbackup");
+  assert.equal(
+    (await runCli(["recover", "--out", old2, "--at", sha], { github, env })).code,
+    0,
+  );
+  assert.deepEqual(tasksOf(old2), ["Good data"]);
+
+  const early = await runCli(["recover", "--out", old, "--at", "2026-01-01"], {
+    github,
+    env,
+  });
+  assert.equal(early.code, 1);
+  assert.match(early.output, /no commit at or before/);
+});

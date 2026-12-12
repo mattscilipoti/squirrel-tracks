@@ -28,6 +28,7 @@ export default [
         DataStore: "readonly",
         PeerSync: "readonly",
         GitHubSync: "readonly",
+        Recovery: "readonly",
         qrcode: "readonly",
         RemoteChanges: "readonly",
         TimeCalculations: "readonly",

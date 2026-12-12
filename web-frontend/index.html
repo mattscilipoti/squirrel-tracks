@@ -25,6 +25,27 @@
           repository and encryption key came with the link.
         </p>
         <div id="githubSetup">
+          <p id="githubTokenNote" class="help-text" hidden>
+            Enter the new access token. Your data and encryption key stay as they are, so
+            this device keeps syncing with the same repository.
+          </p>
+          <details>
+            <summary>Restore from a recovery record</summary>
+            <p class="help-text">
+              Choose the record you saved earlier (or paste it), then enter a new access
+              token below.
+            </p>
+            <input id="recoveryFile" type="file" accept=".json,application/json" />
+            <textarea
+              id="recoveryPaste"
+              rows="3"
+              aria-label="Paste the recovery record"
+            ></textarea>
+            <p id="recoveryRestoreError" class="setup-error" role="alert" hidden></p>
+            <button id="recoveryRestoreBtn" type="button" class="btn btn-secondary">
+              Use this record
+            </button>
+          </details>
           <details>
             <summary>First-time setup (about 3 minutes)</summary>
             <ol class="help-text">
@@ -97,12 +118,56 @@
             readonly
             aria-label="Link for your other devices"
           />
+          <p id="githubOwnProblem" class="setup-error" role="alert" hidden>
+            <span id="githubOwnProblemText"></span>
+            <button id="githubReplaceBtn" type="button" class="btn btn-danger" hidden>
+              Replace this device's file
+            </button>
+          </p>
+          <div id="recoverySection">
+            <h3>Recovery record</h3>
+            <p id="recoveryStatus" class="help-text" role="status"></p>
+            <p class="help-text">
+              If every device is lost, your data in the repository can only be read with
+              the encryption secret. Save the record in a password manager, then confirm
+              you can read it back.
+            </p>
+            <div class="modal-buttons">
+              <button id="recoveryDownloadBtn" type="button" class="btn btn-secondary">
+                Download record
+              </button>
+              <button id="recoveryCopyBtn" type="button" class="btn btn-secondary">
+                Copy as text
+              </button>
+            </div>
+            <div id="recoveryVerify" hidden>
+              <label for="recoveryAnswer" id="recoveryPrompt"></label>
+              <input id="recoveryAnswer" type="text" autocomplete="off" />
+              <p id="recoveryError" class="setup-error" role="alert" hidden></p>
+              <div class="modal-buttons">
+                <button id="recoveryCheckBtn" type="button" class="btn btn-primary">
+                  Confirm
+                </button>
+              </div>
+            </div>
+            <div class="modal-buttons">
+              <button id="recoveryStartVerifyBtn" type="button" class="btn btn-secondary">
+                I saved it: confirm
+              </button>
+              <button id="recoverySnoozeBtn" type="button" class="btn btn-tertiary">
+                Remind me later
+              </button>
+            </div>
+          </div>
           <div class="modal-buttons">
             <button id="githubCopyBtn" type="button" class="btn btn-secondary">
               Copy link
             </button>
             <button id="githubSyncNowBtn" type="button" class="btn btn-secondary">
               Sync now
+            </button>
+            <button id="githubChangeTokenBtn" type="button" class="btn btn-secondary">
+              Change access token
             </button>
             <button id="githubDisconnectBtn" type="button" class="btn btn-danger">
               Disconnect this device
@@ -589,6 +654,7 @@
     <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/github-sync.js"></script>
+    <script src="js/recovery.js"></script>
     <script src="js/app-grid.js"></script>
     <script>
       // Startup problems must be visible: without this the page would just sit there.
@@ -654,11 +720,26 @@
         const joinedGithub = !joinedPeers && github.joinFromHash(location.hash);
         if (joinedPeers || joinedGithub)
           history.replaceState(null, "", location.pathname + location.search);
+        // A link was opened but could not be used (cut off or damaged): tell the user.
+        const linkProblem =
+          !joinedPeers && !joinedGithub && /(^#|&)(github|pair)=/.test(location.hash);
         if (sync && !joinedPeers) sync.start();
         github.start();
         window.dispatchEvent(
-          new CustomEvent("app-store-ready", { detail: { store, sync, github } }),
+          new CustomEvent("app-store-ready", {
+            detail: { store, sync, github, linkProblem },
+          }),
         );
+        // A link pasted into a tab that is already open changes only the hash, so the page
+        // does not reload: handle it here too.
+        window.addEventListener("hashchange", () => {
+          if (!/(^#|&)(github|pair)=/.test(location.hash)) return;
+          const joined =
+            sync?.joinFromHash(location.hash) || github.joinFromHash(location.hash);
+          history.replaceState(null, "", location.pathname + location.search);
+          if (joined) github.start();
+          window.tracker?.handleSyncLink({ problem: !joined });
+        });
         // A "taking a long time" notice is moot once we have started.
         const banner = document.getElementById("appError");
         if (banner.dataset.kind === "slow") banner.hidden = true;

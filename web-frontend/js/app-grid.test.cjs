@@ -82,6 +82,7 @@ function fixture(date = "2026-10-14", options = {}) {
     setTimeout,
     Date: FixedDate,
     TextDecoder,
+    TextEncoder,
     window: { setTimeout() {} },
     confirm: options.confirm || (() => true),
     alert: (message) => alerts.push(message),
@@ -99,6 +100,7 @@ function fixture(date = "2026-10-14", options = {}) {
     "time-calculations.js",
     "remote-changes.js",
     "store.js",
+    "recovery.js",
     "app-grid.js",
   ]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context);
@@ -480,8 +482,28 @@ test("importing a backup file merges it with this device's data", async () => {
   const id = other.createTask("Email");
   other.setCell("2026-10-15", id, 2, true);
   const file = { arrayBuffer: async () => other.encodeState().buffer.slice(0) };
-  assert.equal(await tracker.importFile(file), "Backup merged.");
+  assert.match(await tracker.importFile(file), /^Backup merged\.$|^Backup from/);
   assert.deepEqual(tracker.tasks.sort(), ["Email", "Writing"]);
+});
+
+test("a backup carries its date and still restores without any sync secret", async () => {
+  const { tracker, peer } = fixture("2026-10-15");
+  const other = peer();
+  const id = other.createTask("Email");
+  other.setCell("2026-10-15", id, 2, true);
+  const Recovery = require("./recovery.js");
+  const wrapped = Recovery.wrapBackup(other.encodeState(), {
+    now: new Date("2026-11-25T10:00:00Z"),
+  });
+  const file = { arrayBuffer: async () => wrapped.buffer.slice(0) };
+  assert.match(await tracker.importFile(file), /^Backup from .* merged\.$/);
+  assert.deepEqual(tracker.tasks, ["Email"]);
+  assert.equal(Recovery.unwrapBackup(wrapped).meta.createdAt, "2026-11-25T10:00:00.000Z");
+  assert.equal(
+    Recovery.unwrapBackup(other.encodeState()).meta,
+    null,
+    "older bare backups work",
+  );
 });
 
 test("clicking and shift-clicking bubbles fills an inclusive range in the same row", () => {
@@ -881,11 +903,19 @@ test("footer status puts GitHub problems first, then live peers, then GitHub's s
     tracker.renderSyncStatus();
     return [elements.syncStatus.dataset.state, elements.syncStatusText.textContent];
   };
-  assert.deepEqual(show(), ["local-only", "Saved on this device"]);
+  assert.equal(show()[0], "local-only");
+  assert.match(show()[1], /Saved on this device only.*Sync with GitHub.*sync link/);
 
   github.state = "needs-token";
   github.message = "Enter your GitHub access token to start syncing.";
   assert.equal(show()[0], "needs-token");
+
+  for (const state of ["own-file-unreadable", "needs-update"]) {
+    github.state = state;
+    github.message = "Needs attention.";
+    assert.equal(show()[0], state, "a problem, not a green check");
+    assert.equal(elements.syncStatus.dataset.state, state);
+  }
 
   github.state = "syncing";
   github.message = "Syncing with GitHub…";
@@ -960,4 +990,44 @@ test("disconnecting from GitHub asks first", () => {
   accepted.tracker.github = fakeGithub();
   accepted.tracker.disconnectGithub();
   assert.deepEqual(accepted.tracker.github.calls, [["disconnect"]]);
+});
+
+test("a sync link opened in a running tab asks for a token, or explains a bad link", () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub();
+  github.needsToken = () => true;
+  tracker.github = github;
+  const opened = [];
+  tracker.openGithubDialog = () => opened.push("dialog");
+  tracker.handleSyncLink();
+  assert.deepEqual(opened, ["dialog"]);
+
+  const notices = [];
+  tracker.showRemoteNotice = (title, lines, options) => notices.push([title, options]);
+  tracker.handleSyncLink({ problem: true });
+  assert.deepEqual(notices, [["That sync link was not used", { problem: true }]]);
+  assert.deepEqual(opened, ["dialog"], "no dialog for a bad link");
+  assert.ok(elements);
+});
+
+test("Change access token reopens the token form, and a successful connect closes it", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  tracker.github = fakeGithub();
+  tracker.github.settings = { repo: "me/data", token: "t".repeat(30) };
+  let renders = 0;
+  tracker.renderGithubDialog = () => renders++;
+  elements.githubToken = { value: "", focus() {} };
+  elements.githubRepo = { value: "" };
+  tracker.changeGithubToken();
+  assert.equal(elements.githubRepo.value, "me/data", "the repository is shown");
+  assert.equal(tracker.changingToken, true);
+  assert.equal(renders, 1);
+
+  elements.githubRepo = { value: "me/data" };
+  elements.githubToken.value = "github_pat_" + "n".repeat(30);
+  elements.githubError = { hidden: true };
+  elements.githubSaveBtn = { disabled: false };
+  await tracker.connectGithub();
+  assert.equal(tracker.changingToken, false);
+  assert.deepEqual(tracker.github.calls[0][1].repo, "me/data");
 });

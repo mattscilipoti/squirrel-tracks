@@ -9,6 +9,8 @@ class FakeGitHub {
     Object.assign(this, { repo, isPrivate, push, files: new Map(), version: 0, shas: 0 });
     this.token = TOKEN;
     this.calls = [];
+    this.history = []; // one entry per commit: { sha, date, files } (files as of that commit)
+    this.now = () => new Date();
     this.offline = false;
     this.rateLimited = false;
     this.fetch = this.fetch.bind(this);
@@ -37,6 +39,11 @@ class FakeGitHub {
         private: this.isPrivate,
         permissions: { push: this.push },
       });
+    if (path === `/repos/${this.repo}/commits` && parsed.searchParams.has("until")) {
+      const until = new Date(parsed.searchParams.get("until"));
+      const commit = [...this.history].reverse().find((c) => new Date(c.date) <= until);
+      return this.json(200, commit ? [{ sha: commit.sha }] : []);
+    }
     if (path === `/repos/${this.repo}/commits`) {
       const file = this.files.get(
         String(parsed.searchParams.get("path")).split("/").pop(),
@@ -44,11 +51,19 @@ class FakeGitHub {
       return this.json(200, file ? [{ commit: { committer: { date: file.date } } }] : []);
     }
     const dir = `/repos/${this.repo}/contents/devices`;
+    const ref = parsed.searchParams.get("ref");
+    let files = this.files;
+    if (ref) {
+      const commit = this.history.find((c) => c.sha === ref);
+      if (!commit) return this.json(404, { message: "No commit found for the ref" });
+      files = commit.files;
+    }
     if (path === dir && method === "GET") {
-      if (!this.files.size) return this.json(404, { message: "Not Found" });
+      if (!files.size) return this.json(404, { message: "Not Found" });
       const etag = `"v${this.version}"`;
-      if (headers["If-None-Match"] === etag) return new Response(null, { status: 304 });
-      const list = [...this.files].map(([name, file]) => ({
+      if (!ref && headers["If-None-Match"] === etag)
+        return new Response(null, { status: 304 });
+      const list = [...files].map(([name, file]) => ({
         name,
         type: "file",
         sha: file.sha,
@@ -58,7 +73,7 @@ class FakeGitHub {
     }
     if (path.startsWith(`${dir}/`)) {
       const name = path.slice(dir.length + 1);
-      const file = this.files.get(name);
+      const file = (method === "GET" ? files : this.files).get(name);
       if (method === "GET") {
         return file
           ? new Response(file.bytes, { status: 200 })
@@ -73,9 +88,10 @@ class FakeGitHub {
         this.files.set(name, {
           sha,
           bytes: Buffer.from(body.content, "base64"),
-          date: new Date().toISOString(),
+          date: this.now().toISOString(),
         });
         this.version++;
+        this.commit();
         return this.json(file ? 200 : 201, { content: { sha } });
       }
       if (method === "DELETE") {
@@ -84,10 +100,21 @@ class FakeGitHub {
         if (body.sha !== file.sha) return this.json(409, { message: "sha mismatch" });
         this.files.delete(name);
         this.version++;
-        return this.json(200, { commit: { sha: `commit${++this.shas}` } });
+        return this.json(200, { commit: { sha: this.commit() } });
       }
     }
     return this.json(404, {});
+  }
+
+  /** Record the current files as a commit (what a later ?ref= read sees). */
+  commit() {
+    const sha = `commit${++this.shas}`;
+    this.history.push({
+      sha,
+      date: this.now().toISOString(),
+      files: new Map(this.files),
+    });
+    return sha;
   }
 
   count(method, pattern) {
