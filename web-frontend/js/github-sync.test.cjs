@@ -514,3 +514,37 @@ test("a failed confirmed replace does not leave the replace permission behind", 
   assert.equal(b.sync.replaceOwn, false);
   b.sync.fetch = realFetch;
 });
+
+test("a file already found unusable is reported but not downloaded again", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  const b = device(github);
+  a.store.createTask("Writing");
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+  await join(a, b);
+  const name = `${a.sync.settings.deviceId}.bin`;
+  const file = github.files.get(name);
+  file.bytes = Uint8Array.from(file.bytes);
+  file.bytes[0] = 2; // written by a newer app version
+  file.sha = "newer-sha";
+  github.version++;
+  const downloads = () =>
+    github.calls.filter((c) => c.raw && c.path.endsWith(`/${name}`)).length;
+
+  const before = downloads(); // B fetched the good version while joining
+  await b.sync.sync();
+  const first = downloads();
+  assert.equal(first, before + 1);
+  assert.equal(b.sync.newer.has(name), true);
+  for (const title of ["One", "Two"]) {
+    b.store.createTask(title); // B's own push changes the listing, so the next pull relists
+    await b.sync.sync();
+  }
+  assert.equal(downloads(), first, "not fetched again");
+  assert.equal(b.sync.newer.has(name), true, "still reported");
+
+  file.sha = "newer-sha-2"; // a new version of the file is looked at again
+  github.version++;
+  await b.sync.sync();
+  assert.equal(downloads(), first + 1);
+});

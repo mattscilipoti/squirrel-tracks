@@ -356,3 +356,23 @@ test("recover --at returns the repository as it was at an older date or commit",
   assert.equal(early.code, 1);
   assert.match(early.output, /no commit at or before/);
 });
+
+test("recover reports a newer-version file and warns it was left out", async () => {
+  const { github, link, names } = await scenario();
+  const newer = github.files.get(names[0]);
+  newer.bytes = Uint8Array.from(newer.bytes);
+  newer.bytes[0] = 2;
+  const dir = tempDir();
+  const out = pathLib.join(dir, "restored.ettbackup");
+  const result = await runCli(["recover", REPO, "--out", out], {
+    github,
+    env: { ETT_SYNC_LINK: link },
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.match(
+    result.output,
+    new RegExp(`skipped ${names[0]} \\(written by a newer app`),
+  );
+  assert.doesNotMatch(result.output, new RegExp(`skipped ${names[0]} \\(unreadable`));
+  assert.match(result.output, /Warning: 1 file was written by a newer app version/);
+});
