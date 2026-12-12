@@ -14,7 +14,7 @@ package name and shape, the own-file policy, and the extra work found. Read it b
 
 Every device keeps the **full data locally** in a CRDT (Yjs) persisted in IndexedDB, so the app works
 offline with no account and no server of its own. To sync, each device publishes **one encrypted file of its
-whole state** to a **private GitHub repository** the user owns, and merges the other devices' files. A
+whole state** to a **private GitHub repository** the user owns, and merges the other devices' files. A  
 device only ever writes its own file, so there are no write conflicts; the CRDT merges everything else.
 Devices never need to be online together. GitHub only sees ciphertext. An optional second path syncs
 devices directly over WebRTC when both are open, but it needs a signaling server, so it is off by default.
@@ -271,6 +271,12 @@ export query → JSON → merging import).
 - Is a shared repo per environment wanted (folders per app), and what is the naming convention? — _Support
   both layouts: a repo per app per environment, and a shared repo per environment with a folder per app.
   Naming convention still open._
+- **TODO (owner, 2026-11-26): naming conventions as a global rule or skill.** Candidate for a shared
+  `naming_conventions` skill or global rule. Steps: read
+  [Call Things What They Are](https://www.saturnci.com/call-things-what-they-are.html), discuss it, draw
+  conclusions, then update the naming-convention suggestions here (repo and folder names, and names in the
+  package such as `RepoSync`, `own-file-unreadable`, "recovery record") and decide whether a skill is
+  warranted. Not started; the article has not been read yet.
 - Should the skill keep live pairing, or document it as an appendix only? — _Appendix doc only._
 - How is the shared code distributed: copied by the skill into each project, or an installable package? —
   _A public npm package, so Dependabot keeps every consumer current and security fixes ship once._
