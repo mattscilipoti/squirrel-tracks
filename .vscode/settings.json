@@ -60,9 +60,6 @@
   },
 
   "terminal.integrated.defaultProfile.linux": "bash",
-  "terminal.integrated.env.linux": {
-    "RAILS_ENV": "development"
-  },
 
   "ruby.lsp.nesting": true,
   "ruby.lsp.rubyVersionManager": "rbenv",
@@ -70,15 +67,5 @@
   "[markdown]": {
     "files.trimTrailingWhitespace": false,
     "editor.wordWrap": "on"
-  },
-  "chat.tools.terminal.autoApprove": {
-    "/^cd /workspaces/squirrel_tracks/backend && bundle exec rails db:migrate$/": {
-      "approve": true,
-      "matchCommandLine": true
-    },
-    "/^cd /workspaces/squirrel_tracks/backend && bundle list \\| grep shoulda$/": {
-      "approve": true,
-      "matchCommandLine": true
-    }
   }
 }

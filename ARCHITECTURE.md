@@ -176,10 +176,12 @@ removed. `supabase/migrations/` is kept only as a record of the old schema, and
 `supabase/export-days.sql` exports the old data as JSON for **Advanced → Import**
 (`DataStore.importSupabaseExport`).
 
-## Backend (`backend/`) and other directories
+## Other directories
 
-`backend/` is an unused Rails API from the original plan. `ios-app/` is a placeholder
-SwiftUI app. `.devcontainer/`, `bundle/` and `assets/` are tooling and static files.
+The original plan had a Rails API (`backend/`) and an iOS app (`ios-app/`); both were
+removed and remain in git history. `supabase/` keeps the retired schema and the export
+query. `.devcontainer/`, `bundle/` (installed gems for the static server) and
+`web-frontend/assets/` are tooling and static files.
 
 ## Conventions
 

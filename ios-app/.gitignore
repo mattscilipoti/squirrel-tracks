@@ -1,7 +1,0 @@
-.DS_Store
-*.xcodeproj/xcuserdata/
-*.xcworkspace/xcuserdata/
-Pods/
-Podfile.lock
-.env
-build/

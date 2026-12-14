@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The live app is **`web-frontend/`** (vanilla JS, no server). It is **local-first**: all
 data lives in a Yjs document persisted to IndexedDB. There is no backend or cloud
-service. `backend/` (Rails), `ios-app/` and the retired `supabase/` folder are not in
-the request path. Much of README.md's roadmap and the other top-level `*.md` setup docs
-predate this; `ARCHITECTURE.md` is the current source of truth.
+service. The old Rails backend and iOS placeholder have been removed (they stay in git
+history), and `supabase/` is kept only as history and for its export query. Parts of
+README.md's roadmap predate this; `ARCHITECTURE.md` is the current source of truth.
 
 ## Commands
 

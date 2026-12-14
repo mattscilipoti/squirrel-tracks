@@ -1,7 +1,7 @@
 version: 2
 
-# Version updates for the app's own tooling and dependencies. (Security updates, including the
-# ones for the unused Rails backend, are controlled in the repository's security settings.)
+# Version updates for the app's own tooling and dependencies. (Security updates are controlled
+# in the repository's security settings.)
 updates:
   - package-ecosystem: npm
     directory: /

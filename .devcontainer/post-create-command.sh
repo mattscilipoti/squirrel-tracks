@@ -36,28 +36,8 @@ echo -e "${BLUE}📦 Installing workspace npm tools (ESLint, Prettier)...${NC}"
 npm ci --no-fund --no-audit
 echo ""
 
-echo -e "${BLUE}📦 Installing backend dependencies...${NC}"
-cd backend
-bundle install
-
-echo ""
-echo -e "${BLUE}🗄️  Creating SQLite databases...${NC}"
-bundle exec rails db:create 2>/dev/null || echo "ℹ️  (Rails app not yet initialized, will run after first scaffold)"
-
-echo ""
-echo -e "${GREEN}✅ Backend setup complete!${NC}"
-echo -e "   Run: ${YELLOW}cd backend && bundle exec rails server${NC}"
-echo ""
-
-# Go back to root
-cd "$WORKSPACE_DIR"
-
 echo -e "${BLUE}🌐 Web frontend ready${NC}"
 echo -e "   Run: ${YELLOW}web-frontend/start-server.sh${NC}"
-echo ""
-
-echo -e "${BLUE}📱 iOS app setup${NC}"
-echo -e "   Run: ${YELLOW}cd ios-app && pod install${NC}"
 echo ""
 
 echo -e "${GREEN}════════════════════════════════════════════════════════${NC}"
@@ -65,12 +45,11 @@ echo -e "${GREEN}✅ Squirrel Tracks Dev Environment Ready!${NC}"
 echo -e "${GREEN}════════════════════════════════════════════════════════${NC}"
 echo ""
 echo "Quick commands:"
-echo "  rails server        → Start Rails API (port 3000)"
-echo "  web dev             → Start web frontend (port 5000)"
-echo "  bundle exec rails c → Rails console"
-echo "  bundle exec rspec   → Run tests"
+echo "  npm start    → Serve the web app (port 5000)"
+echo "  npm test     → Run the tests"
+echo "  npm run lint → Lint web-frontend/js"
 echo ""
 echo "Documentation:"
-echo "  README-DEV.md              → Full setup guide"
-echo "  PROMPTS-PHASE-BY-PHASE.md → Implementation roadmap"
+echo "  README-DEV.md   → Development and deployment"
+echo "  ARCHITECTURE.md → How the app works"
 echo ""

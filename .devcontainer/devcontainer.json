@@ -1,6 +1,6 @@
 {
   "name": "Squirrel Tracks Dev",
-  "description": "Development environment for Squirrel Tracks (Rails API + iOS + Web)",
+  "description": "Development environment for Squirrel Tracks (local-first web app)",
 
   "image": "mcr.microsoft.com/devcontainers/ruby:3.3",
 
@@ -12,7 +12,6 @@
   },
 
   "containerEnv": {
-    "RAILS_ENV": "development",
     "BUNDLE_PATH": "${containerWorkspaceFolder}/bundle",
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
   },
@@ -74,20 +73,16 @@
 
   "postCreateCommand": "bash .devcontainer/post-create-command.sh",
 
-  "postStartCommand": "bash -c 'echo && echo \"✅ Squirrel Tracks Dev Environment Ready!\" && echo && echo \"Navigate to components:\" && echo \"  cd backend    (Rails API)\" && echo \"  cd web-frontend (Web app)\" && echo \"  cd ios-app    (iOS project)\" && echo'",
+  "postStartCommand": "bash -c 'echo && echo \"✅ Squirrel Tracks Dev Environment Ready!\" && echo && echo \"  npm start   (web app on port 5000)\" && echo \"  npm test    (tests)\" && echo'",
 
   "mounts": [
     "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,readonly",
     "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
   ],
 
-  "forwardPorts": [3000, 5000],
+  "forwardPorts": [5000],
 
   "portsAttributes": {
-    "3000": {
-      "label": "Rails API",
-      "onAutoForward": "notify"
-    },
     "5000": {
       "label": "Web Frontend",
       "onAutoForward": "notify"

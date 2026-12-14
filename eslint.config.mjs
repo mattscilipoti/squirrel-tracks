@@ -11,7 +11,7 @@ const rules = {
 };
 
 export default [
-  // Installed gems (BUNDLE_PATH), at the root and in backend/
+  // Installed gems (BUNDLE_PATH)
   { ignores: ["**/bundle/"] },
   {
     files: ["web-frontend/js/**/*.js"],

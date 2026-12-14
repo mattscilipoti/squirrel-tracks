@@ -21,9 +21,6 @@ This is a digital version of that [Emergent Task Timing](https://davidseah.com/2
 | **[docs/local-first-sync-handoff.md](docs/local-first-sync-handoff.md)** | The sync design for reuse in other projects   |
 | **[CLAUDE.md](CLAUDE.md)**                                               | Commands and conventions for Claude Code      |
 
-SETUP-SUMMARY.md, PROMPTS-PHASE-BY-PHASE.md, 00-START-HERE.md, and the other setup notes in the
-repo root date from the original Rails/iOS plan and no longer describe the app.
-
 ---
 
 ## 🎯 Quick Start
@@ -324,8 +321,6 @@ recovers when the page resumes, without replaying a backlog of missed bells.
 squirrel_tracks/
 ├── web-frontend/         The app: plain HTML/CSS/JS, no build step (vendor/ holds the bundled Yjs)
 ├── supabase/             Retired Supabase schema and the one-off export query
-├── backend/              Legacy Rails API, not in use
-├── ios-app/              Placeholder SwiftUI app, not in use
 ├── ARCHITECTURE.md       Current architecture reference
 └── README-DEV.md         Dev environment and deployment
 ```
@@ -338,7 +333,7 @@ GitHub account (the free plan is plenty for the small encrypted files).
 ## 💡 Ideas, not started
 
 - Analytics views over the interval history
-- Native mobile apps (`ios-app/` is only a placeholder) and push notifications
+- Native mobile apps and push notifications
 
 ---
 
@@ -381,5 +376,4 @@ This project is open-source. Feel free to fork, modify, and share.
 
 ---
 
-**Status**: Configuration complete. Ready for manual rebuild.  
-**Next**: Follow [SETUP-SUMMARY.md](SETUP-SUMMARY.md) to get started.
+**Next**: see [README-DEV.md](README-DEV.md) to run it locally.
