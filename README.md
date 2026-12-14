@@ -371,7 +371,7 @@ A: A GitHub Actions workflow publishes `web-frontend/` to GitHub Pages on every 
 
 ## 📝 License
 
-This project is open-source. Feel free to fork, modify, and share.
+Released under the [MIT License](LICENSE). The bundled libraries in `web-frontend/vendor/yjs.js` keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 

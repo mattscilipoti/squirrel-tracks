@@ -1,6 +1,7 @@
 {
   "name": "squirrel-tracks",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "lint": "eslint web-frontend/js",
     "format": "prettier --write web-frontend",
