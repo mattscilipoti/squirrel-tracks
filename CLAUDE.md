@@ -7,8 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 The live app is **`web-frontend/`** (vanilla JS, no server). It is **local-first**: all
 data lives in a Yjs document persisted to IndexedDB. There is no backend or cloud
 service. The old Rails backend and iOS placeholder have been removed (they stay in git
-history), and `supabase/` is kept only as history and for its export query. Parts of
-README.md's roadmap predate this; `ARCHITECTURE.md` is the current source of truth.
+history), as did the Supabase schema (the old migrations are in git history; the export
+query for **Import** is `docs/supabase-export.sql`). Parts of README.md's roadmap predate this; `ARCHITECTURE.md` is the current source of truth.
 
 ## Commands
 
@@ -69,8 +69,7 @@ npm run vendor                             # rebuild web-frontend/vendor/yjs.js 
 
 ## Data and compatibility
 
-The old Supabase migrations in `supabase/migrations/` are history only; do not add new
-ones. Changes to the data layout must stay mergeable with existing copies on users'
+Changes to the data layout must stay mergeable with existing copies on users'
 devices (add keys; do not rename or restructure existing ones without a migration step
 in `DataStore`).
 

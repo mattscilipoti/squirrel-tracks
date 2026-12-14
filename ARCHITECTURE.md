@@ -172,15 +172,14 @@ fakes; no jsdom.
 ## Supabase (retired)
 
 Earlier versions synced through Supabase (Postgres, Auth, Realtime). That code is
-removed. `supabase/migrations/` is kept only as a record of the old schema, and
-`supabase/export-days.sql` exports the old data as JSON for **Advanced → Import**
+removed, and the old schema migrations are only in git history.
+`docs/supabase-export.sql` exports the old data as JSON for **Advanced → Import**
 (`DataStore.importSupabaseExport`).
 
 ## Other directories
 
 The original plan had a Rails API (`backend/`) and an iOS app (`ios-app/`); both were
-removed and remain in git history. `supabase/` keeps the retired schema and the export
-query. `.devcontainer/`, `bundle/` (installed gems for the static server) and
+removed and remain in git history, as does the retired Supabase schema. `.devcontainer/`, `bundle/` (installed gems for the static server) and
 `web-frontend/assets/` are tooling and static files.
 
 ## Conventions

@@ -1,5 +1,4 @@
 node_modules/
 bundle/
-supabase/.temp/
 *.sqlite3
 web-frontend/vendor/

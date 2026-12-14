@@ -54,7 +54,7 @@ commit. The app ships its own copy of Yjs in `web-frontend/vendor/`; after chang
 ### Moving from the Supabase version
 
 Older versions synced through Supabase. To bring that data across, run
-[`supabase/export-days.sql`](supabase/export-days.sql) in the Supabase SQL editor, save the result as a
+[`docs/supabase-export.sql`](docs/supabase-export.sql) in the Supabase SQL editor, save the result as a
 `.json` file, and choose **Advanced → Import**. Data that was only saved in a browser (never synced) is
 copied automatically the first time the new version opens at the same address. Importing is safe to
 repeat: it merges, matching tasks by name.
@@ -320,7 +320,6 @@ recovers when the page resumes, without replaying a backlog of missed bells.
 ```
 squirrel_tracks/
 ├── web-frontend/         The app: plain HTML/CSS/JS, no build step (vendor/ holds the bundled Yjs)
-├── supabase/             Retired Supabase schema and the one-off export query
 ├── ARCHITECTURE.md       Current architecture reference
 └── README-DEV.md         Dev environment and deployment
 ```
