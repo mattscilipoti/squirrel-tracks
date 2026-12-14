@@ -698,3 +698,41 @@ test("a new device is told to use a link when only the old folder holds data", a
     /already holds data from another device/,
   );
 });
+
+test("stage 1 exit: a fresh browser restores everything from the saved record and a replacement token", async () => {
+  const github = new FakeGitHub();
+  const a = device(github);
+  const day = "2026-11-22";
+  a.store.setCell(day, a.store.createTask("Writing"), 5, true);
+  a.store.setCell(day, a.store.createTask("Reading"), 6, true);
+  await a.sync.connect({ repo: REPO, token: TOKEN });
+
+  // The user saved the record (as text, the way a password manager holds it) and then
+  // lost every browser. The old token is revoked; a new one is made.
+  const saved = Recovery.toText(Recovery.build(a.sync.settings));
+  github.token = "github_pat_" + "r".repeat(30);
+
+  const fresh = device(github); // a new browser: no settings, no data
+  assert.equal(fresh.sync.settings, null);
+  fresh.sync.joinFromRecord(Recovery.parse(saved));
+  assert.equal(fresh.sync.needsToken(), true, "the record carries no token");
+  await fresh.sync.connect({ repo: REPO, token: github.token });
+  assert.equal(fresh.sync.status().state, "ok");
+  assert.deepEqual(fresh.store.readDay(day).tasks.sort(), ["Reading", "Writing"]);
+  assert.deepEqual(bubbles(fresh.store, day).flat().sort(), [5, 6].sort());
+  assert.equal(github.files.size, 2, "its own file was added; nothing else changed");
+});
+
+test("stage 1 exit: a plaintext backup restores without the sync secret", () => {
+  const a = device(new FakeGitHub());
+  const day = "2026-11-22";
+  a.store.setCell(day, a.store.createTask("Writing"), 5, true);
+  const file = Recovery.wrapBackup(a.store.encodeState(), { version: "test" });
+
+  const fresh = device(new FakeGitHub()); // never synced: no secret, no repository
+  assert.equal(fresh.sync.settings, null);
+  const { meta, state } = Recovery.unwrapBackup(file);
+  assert.ok(meta.createdAt);
+  fresh.store.applyState(state);
+  assert.deepEqual(fresh.store.readDay(day).tasks, ["Writing"]);
+});
