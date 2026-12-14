@@ -12,7 +12,7 @@ Update this file when the bundle's dependency set changes.
 
 # Bundled packages
 
-## yjs 13.6.20 (MIT)
+## yjs 13.6.33 (MIT)
 
 ```text
 The MIT License (MIT)
@@ -146,7 +146,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## qrcode-generator 1.4.4 (MIT)
+## qrcode-generator 2.0.4 (MIT)
 
 ```text
 MIT License
