@@ -21,7 +21,7 @@
       "gid": "1000"
     },
     "ghcr.io/devcontainers/features/node:1": {
-      "version": "22"
+      "version": "26"
     },
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },

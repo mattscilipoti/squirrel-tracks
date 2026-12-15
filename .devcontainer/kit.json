@@ -4,7 +4,7 @@
     "ruby",
     "web"
   ],
-  "node": "22",
+  "node": "26",
   "database": "sqlite",
   "browser_tests": false,
   "lighthouse": false,
