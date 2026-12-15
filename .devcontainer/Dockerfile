@@ -1,36 +1,23 @@
-# Squirrel Tracks Development Container
-# Based on Ruby 3.3.0 (for the static server) with Node.js and the dev tools
+FROM ruby:4.0.10-slim-trixie
 
-FROM ruby:3.3.0-slim
+ARG DEBIAN_FRONTEND=noninteractive
 
-# Set environment variables
-ENV DEBIAN_FRONTEND=noninteractive
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
-    curl \
-    wget \
-    vim \
-    nodejs \
-    npm \
-    yarn \
-    pkg-config \
-    libssl-dev \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        libffi-dev \
+        libssl-dev \
+        libyaml-dev \
+        sudo \
+        zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Bundler
-RUN gem install bundler
-
-# Create app directory
-WORKDIR /workspaces/squirrel_tracks
-
-# Set up shell environment
-RUN echo 'export PS1="\[\033[01;32m\]dev\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ "' >> ~/.bashrc
-
-# Create directories
-RUN mkdir -p /workspaces/squirrel_tracks/web-frontend
-
-# Default to bash
-CMD ["/bin/bash"]
+# Gems install into a folder the non-root vscode user can write, so `bundle install`
+# works in the container. The ruby image runs as root and installs gems under /usr/local.
+ENV GEM_HOME=/usr/local/bundle BUNDLE_PATH=/usr/local/bundle BUNDLE_APP_CONFIG=/usr/local/bundle
+ENV PATH=/usr/local/bundle/bin:$PATH
+RUN mkdir -p /usr/local/bundle && chmod -R a+rwX /usr/local/bundle

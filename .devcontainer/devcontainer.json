@@ -1,37 +1,48 @@
 {
   "name": "Squirrel Tracks Dev",
-  "description": "Development environment for Squirrel Tracks (local-first web app)",
-
-  "image": "mcr.microsoft.com/devcontainers/ruby:3.3",
-
-  "features": {
-    "ghcr.io/devcontainers/features/node:latest": {
-      "version": "20"
-    },
-    "ghcr.io/devcontainers/features/git:latest": {},
-    "ghcr.io/devcontainers/features/github-cli:1": {}
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
   },
-
+  "initializeCommand": "bash .devcontainer/create-host-claude-folders.sh",
+  "mounts": [
+    "source=${localEnv:HOME}/.claude-devcontainers/squirrel-tracks,target=/home/vscode/.claude,type=bind",
+    "source=${localEnv:HOME}/.ai-shared,target=/home/vscode/.ai-shared,type=bind,readonly",
+    "source=${localEnv:HOME}/.gh-devcontainers/squirrel-tracks,target=/home/vscode/.config/gh,type=bind",
+    "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,readonly"
+  ],
   "containerEnv": {
-    "BUNDLE_PATH": "${containerWorkspaceFolder}/bundle",
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
   },
-
-  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-
-  "remoteUser": "vscode",
-
-  "remoteEnv": {
-    "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin"
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "username": "vscode",
+      "uid": "1000",
+      "gid": "1000"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
   },
-
+  "remoteUser": "vscode",
+  "forwardPorts": [
+    5000
+  ],
+  "postCreateCommand": {
+    "link shared ai config": "bash .devcontainer/link-shared-ai-config.sh",
+    "check dependencies": "bash .devcontainer/check-dependencies.sh",
+    "bundle": "[ ! -f Gemfile ] || bundle install",
+    "npm": "if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi",
+    "claude cli": "[ -x \"$HOME/.local/bin/claude\" ] || curl -fsSL https://claude.ai/install.sh | bash || echo 'Claude Code install failed; rerun the installer'"
+  },
   "customizations": {
     "vscode": {
       "settings": {
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "esbenp.prettier-vscode",
         "[ruby]": {
-          "editor.defaultFormatter": "rubocop.ruby-lsp",
+          "editor.defaultFormatter": "Shopify.ruby-lsp",
           "editor.formatOnSave": true,
           "editor.codeActionsOnSave": {
             "source.fixAll": "explicit"
@@ -56,9 +67,7 @@
         "ruby.lsp.nesting": true,
         "ruby.lsp.rubyVersionManager": "rbenv"
       },
-
       "extensions": [
-        "rubocop.ruby-lsp",
         "esbenp.prettier-vscode",
         "eamodio.gitlens",
         "ms-vscode.makefile-tools",
@@ -67,26 +76,21 @@
         "sumneko.lua",
         "GitHub.Copilot",
         "EditorConfig.EditorConfig",
-        "anthropic.claude-code"
+        "anthropic.claude-code",
+        "Shopify.ruby-lsp",
+        "dbaeumer.vscode-eslint"
       ]
     }
   },
-
-  "postCreateCommand": "bash .devcontainer/post-create-command.sh",
-
-  "postStartCommand": "bash -c 'echo && echo \"✅ Squirrel Tracks Dev Environment Ready!\" && echo && echo \"  npm start   (web app on port 5000)\" && echo \"  npm test    (tests)\" && echo'",
-
-  "mounts": [
-    "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,readonly",
-    "source=claude-code-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
-  ],
-
-  "forwardPorts": [5000],
-
+  "description": "Development environment for Squirrel Tracks (local-first web app)",
   "portsAttributes": {
     "5000": {
       "label": "Web Frontend",
       "onAutoForward": "notify"
     }
-  }
+  },
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin"
+  },
+  "postStartCommand": "bash -c 'echo && echo \"\u2705 Squirrel Tracks Dev Environment Ready!\" && echo && echo \"  npm start   (web app on port 5000)\" && echo \"  npm test    (tests)\" && echo'"
 }
