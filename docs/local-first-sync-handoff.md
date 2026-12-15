@@ -494,6 +494,10 @@ decisions to verify before implementation.
 
 ## 17. Review outcome and revised plan (2026-11-25)
 
+**Stage 2 now has its own plan and handoff: [stage-2-extraction-plan.md](stage-2-extraction-plan.md).** It records what
+changed in the code since this section was written (the `project` folder and its migration, recovery) and
+wins over §15–§17 where they differ.
+
 A review of §15–§16 against the code and the outside world. Where this section differs from §15–§16, this
 section wins. The working plan lives with the repo owner; this is the part another instance needs.
 
