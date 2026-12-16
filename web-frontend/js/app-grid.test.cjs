@@ -1108,3 +1108,78 @@ test("Connect uses a recovery record that was chosen but not yet applied", async
   assert.deepEqual(github.calls, []);
   assert.equal(elements.recoveryRestoreError.hidden, false);
 });
+
+function restoreElements(elements, record) {
+  Object.assign(elements, {
+    recoveryFile: { files: [], value: "x" },
+    recoveryPaste: { value: record },
+    recoveryRestoreError: { hidden: true },
+    githubRepo: { value: "me/data" },
+    githubToken: { value: "github_pat_secret" },
+    githubError: { hidden: true },
+    githubSaveBtn: { disabled: false },
+    githubModal: { classList: { add() {} } },
+  });
+}
+
+test("a recovery record from the earlier sync format is explained, not applied", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  tracker.github = fakeGithub();
+  tracker.github.joinFromRecord = () => assert.fail("must not be used");
+  tracker.renderGithubDialog = () => {};
+  restoreElements(
+    elements,
+    JSON.stringify({ schema: "local-first-recovery/1", repo: "me/data" }),
+  );
+  assert.equal(await tracker.restoreFromRecord(), false);
+  assert.match(
+    elements.recoveryRestoreError.textContent,
+    /earlier sync format \(v1\).*old version/,
+  );
+});
+
+test("closing the dialog drops a chosen recovery record", () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  restoreElements(elements, "some record");
+  tracker.closeGithubDialog();
+  assert.equal(elements.recoveryPaste.value, "");
+  assert.equal(elements.recoveryFile.value, "");
+});
+
+test("a failed token puts back the connection the record replaced", async () => {
+  const { tracker, elements, storage } = fixture("2026-10-15");
+  const key = "squirrel-tracks:sync-connection";
+  storage.set(key, '{"repo":"me/old","token":"t"}');
+  const github = fakeGithub({ failWith: "GitHub rejected the access token" });
+  github.joinFromRecord = () => {
+    storage.set(key, '{"repo":"me/other"}');
+    github.settings = { repo: "me/other" };
+  };
+  let started = 0;
+  github.start = () => started++;
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
+  await tracker.connectGithub();
+  assert.equal(storage.get(key), '{"repo":"me/old","token":"t"}');
+  assert.equal(started, 1, "sync resumes with the old connection");
+  assert.equal(elements.githubError.hidden, false);
+});
+
+test("settings from the earlier sync format get a notice, not silence", () => {
+  const { tracker, storage, notices } = fixture("2026-10-15");
+  tracker.github = fakeGithub();
+  tracker.noticeLegacySync();
+  assert.equal(notices.length, 0, "nothing to say without old settings");
+  storage.set("ettGithubSync", "{}");
+  tracker.noticeLegacySync();
+  assert.equal(notices[0].title, "Sync needs to be set up again");
+  tracker.github.settings = { repo: "me/data" };
+  notices.length = 0;
+  tracker.noticeLegacySync();
+  assert.equal(notices.length, 0, "and not once the new sync is set up");
+});

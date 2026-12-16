@@ -728,11 +728,15 @@
         });
         const joinedPeers = Boolean(sync?.joinFromHash(location.hash));
         const joinedGithub = !joinedPeers && github.joinFromLink(location.hash);
-        if (joinedPeers || joinedGithub)
-          history.replaceState(null, "", location.pathname + location.search);
-        // A link was opened but could not be used (cut off or damaged): tell the user.
+        // A link was opened but could not be used (cut off, damaged, or the earlier #github=
+        // format): tell the user.
         const linkProblem =
-          !joinedPeers && !joinedGithub && /(^#|&)(repo|pair)=/.test(location.hash);
+          !joinedPeers &&
+          !joinedGithub &&
+          /(^#|&)(repo|github|pair)=/.test(location.hash);
+        // Either way the fragment holds a secret: do not leave it in the address bar.
+        if (joinedPeers || joinedGithub || linkProblem)
+          history.replaceState(null, "", location.pathname + location.search);
         if (sync && !joinedPeers) sync.start();
         github.start();
         window.dispatchEvent(
@@ -743,7 +747,7 @@
         // A link pasted into a tab that is already open changes only the hash, so the page
         // does not reload: handle it here too.
         window.addEventListener("hashchange", () => {
-          if (!/(^#|&)(repo|pair)=/.test(location.hash)) return;
+          if (!/(^#|&)(repo|github|pair)=/.test(location.hash)) return;
           const joined =
             sync?.joinFromHash(location.hash) || github.joinFromLink(location.hash);
           history.replaceState(null, "", location.pathname + location.search);

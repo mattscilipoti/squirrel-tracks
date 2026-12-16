@@ -210,7 +210,22 @@ class GridTaskTracker {
       "That sync link was not used",
       [
         "It looks incomplete or damaged. Copy the full link again from your other device (Advanced → Sync with GitHub → Copy link) and open it in a new tab.",
+        "Links from the earlier sync format (v1) cannot be used; see Moving from the earlier sync format in the README.",
         "Or use Restore from a recovery record in Advanced → Sync with GitHub.",
+      ],
+      { problem: true },
+    );
+  }
+
+  /** Settings left by the earlier sync format (v1) are not read: say what to do. */
+  noticeLegacySync() {
+    if (!localStorage.getItem("ettGithubSync") || this.github?.settings) return;
+    this.showRemoteNotice(
+      "Sync needs to be set up again",
+      [
+        "This version syncs in a new format and cannot read the earlier sync settings. Your data on this device is intact.",
+        "To keep syncing: take a backup in the old version, start a fresh sync here (Advanced → Sync with GitHub), then import the backup.",
+        "The old files and settings are left untouched. Once you have moved, revoke the old access token on GitHub.",
       ],
       { problem: true },
     );
@@ -227,6 +242,17 @@ class GridTaskTracker {
     this.changingToken = false;
     document.getElementById("githubModal").classList.add("hidden");
     document.getElementById("githubToken").value = "";
+    // A restore that was dismissed must not redirect a later Connect.
+    this.clearPendingRecord();
+  }
+
+  clearPendingRecord() {
+    const paste = document.getElementById("recoveryPaste");
+    const file = document.getElementById("recoveryFile");
+    const error = document.getElementById("recoveryRestoreError");
+    if (paste) paste.value = "";
+    if (file) file.value = "";
+    if (error) error.hidden = true;
   }
 
   renderGithubDialog() {
@@ -350,6 +376,14 @@ class GridTaskTracker {
     );
   }
 
+  isLegacyRecoveryRecord(text) {
+    try {
+      return JSON.parse(text)?.schema === "local-first-recovery/1";
+    } catch {
+      return /^\s*Repository:/m.test(text) && !/^\s*Format:\s*2\b/m.test(text);
+    }
+  }
+
   /** Use the chosen or pasted recovery record. True when it was used. */
   async restoreFromRecord() {
     const error = document.getElementById("recoveryRestoreError");
@@ -360,9 +394,12 @@ class GridTaskTracker {
       const text = file
         ? await file.text()
         : document.getElementById("recoveryPaste").value;
+      if (this.isLegacyRecoveryRecord(text))
+        throw new Error(
+          "That recovery record is from the earlier sync format (v1), which this version cannot read. Restore it in the old version of the app, take a backup there, then start a new sync here and import the backup.",
+        );
       this.github.joinFromRecord(LocalFirstRepoSync.parseRecoveryRecord(text));
-      document.getElementById("recoveryPaste").value = "";
-      document.getElementById("recoveryFile").value = "";
+      this.clearPendingRecord();
       document.getElementById("githubRepo").value = this.github.settings.repo;
       used = true;
     } catch (problem) {
@@ -392,11 +429,23 @@ class GridTaskTracker {
     try {
       // A record that was chosen but not yet used would be ignored, and connecting without its key
       // is refused when the repository already holds data. Use it first.
+      // If the token then fails, the connection this device had is put back.
+      const connectionKey = `${APP_ID}:sync-connection`;
+      const before = this.hasPendingRecord() ? localStorage.getItem(connectionKey) : null;
       if (this.hasPendingRecord() && !(await this.restoreFromRecord())) return;
-      const result = await this.github.connect({
-        repo: document.getElementById("githubRepo").value,
-        token: token.value,
-      });
+      let result;
+      try {
+        result = await this.github.connect({
+          repo: document.getElementById("githubRepo").value,
+          token: token.value,
+        });
+      } catch (problem) {
+        if (before !== null && localStorage.getItem(connectionKey) !== before) {
+          localStorage.setItem(connectionKey, before);
+          this.github.start();
+        }
+        throw problem;
+      }
       this.githubPublic = !result.private;
       this.changingToken = false;
       token.value = "";
@@ -1820,6 +1869,7 @@ window.addEventListener?.("app-store-ready", (event) => {
   );
   // Arrived from a sync link: ask for this device's token straight away.
   if (event.detail.linkProblem) window.tracker.showSyncLinkProblem();
+  else window.tracker.noticeLegacySync();
   if (window.tracker.github?.needsToken()) window.tracker.openGithubDialog();
   else if (window.tracker.github?.isConfigured() && window.tracker.recoveryReminder.due())
     window.tracker.openGithubDialog();
