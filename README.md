@@ -229,7 +229,7 @@ Move your data through a backup:
 3. **Import** the backups (all of them, if you made more than one), then open the new sync link on your other device and confirm both show the same data.
 4. Keep the old v1 files and the old app's settings until you are sure; delete them last. Once both
    devices match, each browser shows **Old sync settings on this device** in the Sync with GitHub dialog
-   (only while the new sync is working). **Download old recovery record** saves the old secret (never the
+   (only while the new sync is working). **Download old recovery record** saves the old secret (one file per folder if the device was part-way through the old folder move; never the
    token) so the old files can still be read later; **Remove old sync settings** then deletes the old
    token, secret and reminder state from that browser. Revoke the old token on GitHub afterwards, unless
    you entered it again for the new sync.

@@ -234,21 +234,25 @@ class GridTaskTracker {
     }
   }
 
-  /** The old (v1) recovery record: repo, folder and secret, never the token. */
-  legacyRecoveryRecord(now = new Date()) {
+  /**
+   * The old (v1) recovery records: repo, folder and secret, never the token. The v1 restore reads only
+   * `folder`, so a device part-way through the old move from the repository root into a project
+   * folder (which still reads its old folder, with files that may not be merged yet) gets one
+   * record for each folder.
+   */
+  legacyRecoveryRecords(now = new Date()) {
     const saved = this.legacySyncSettings();
-    if (!saved) return null;
+    if (!saved) return [];
+    const current = saved.project ? `${saved.project}/devices` : "devices";
     // Older saves used legacy: true for the repository-root folder.
-    const legacyFolder = saved.legacyDir || (saved.legacy === true ? "devices" : "");
-    return {
+    const old = saved.legacyDir || (saved.legacy === true ? "devices" : "");
+    const folders = old && old !== current ? [current, old] : [current];
+    return folders.map((folder) => ({
       schema: "local-first-recovery/1",
       app: APP_ID,
       appUrl: `${location.origin}${location.pathname}`,
       repo: saved.repo,
-      folder: saved.project ? `${saved.project}/devices` : "devices",
-      // A device part-way through moving into a project folder still reads its old folder, which can
-      // hold files not merged yet.
-      ...(legacyFolder ? { legacyFolder } : {}),
+      folder,
       secret: saved.secret,
       format: {
         version: 1,
@@ -258,26 +262,30 @@ class GridTaskTracker {
         cipher: "AES-GCM",
       },
       createdAt: now.toISOString(),
-    };
+    }));
   }
 
   downloadLegacyRecoveryRecord() {
-    const record = this.legacyRecoveryRecord();
-    if (!record) return;
-    this.download(
-      new Blob([JSON.stringify(record, null, 2)], { type: "application/json" }),
-      `squirrel-tracks-old-sync-recovery-${TimeCalculations.localDate(new Date())}.json`,
+    const records = this.legacyRecoveryRecords();
+    if (!records.length) return;
+    const day = TimeCalculations.localDate(new Date());
+    records.forEach((record, index) =>
+      this.download(
+        new Blob([JSON.stringify(record, null, 2)], { type: "application/json" }),
+        `squirrel-tracks-old-sync-recovery-${day}${records.length > 1 ? `-${index + 1}-of-${records.length}` : ""}.json`,
+      ),
     );
-    this.legacyRecordDownloaded = true;
+    // Only that the download was started: the browser may block or cancel it.
+    this.legacyRecordDownloadStarted = true;
   }
 
   removeLegacySyncSettings() {
-    const warning = this.legacyRecordDownloaded
-      ? "Remove the old sync settings from this device? The old access token and secret are deleted here. Your data and the new sync are not changed."
+    const warning = this.legacyRecordDownloadStarted
+      ? "Remove the old sync settings from this device? Check first that the downloaded recovery record file(s) are saved somewhere safe: the browser may have blocked or cancelled the download, and the old secret cannot be read back after this. Your data and the new sync are not changed."
       : "Remove the old sync settings from this device WITHOUT downloading the old recovery record? The old secret is deleted here and cannot be read back, so the old files could no longer be decrypted from this browser. Your data and the new sync are not changed.";
     if (!confirm(warning)) return;
     for (const key of LEGACY_SYNC_KEYS) localStorage.removeItem(key);
-    this.legacyRecordDownloaded = false;
+    this.legacyRecordDownloadStarted = false;
     this.renderGithubDialog();
   }
 

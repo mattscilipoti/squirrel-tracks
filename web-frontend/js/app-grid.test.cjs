@@ -84,6 +84,7 @@ function fixture(date = "2026-10-14", options = {}) {
     Date: FixedDate,
     TextDecoder,
     TextEncoder,
+    Blob,
     LocalFirstRepoSync,
     window: { setTimeout() {} },
     confirm: options.confirm || (() => true),
@@ -1202,12 +1203,13 @@ const OLD_SETTINGS = JSON.stringify({
   token: "github_pat_" + "T".repeat(30),
 });
 
-test("the old recovery record keeps the old secret and never the token", () => {
+test("the old recovery records keep the old secret and never the token", () => {
   const { context, tracker, storage } = fixture("2026-10-15");
   context.location = { origin: "https://example.test", pathname: "/app/" };
-  assert.equal(tracker.legacyRecoveryRecord(), null, "nothing without old settings");
+  assert.deepEqual(tracker.legacyRecoveryRecords(), [], "nothing without old settings");
   storage.set("ettGithubSync", OLD_SETTINGS);
-  const record = tracker.legacyRecoveryRecord();
+  const [record, ...more] = tracker.legacyRecoveryRecords();
+  assert.equal(more.length, 0);
   assert.equal(record.schema, "local-first-recovery/1");
   assert.equal(record.repo, "me/data");
   assert.equal(record.folder, "squirrel-tracks/devices");
@@ -1217,7 +1219,32 @@ test("the old recovery record keeps the old secret and never the token", () => {
     "ettGithubSync",
     JSON.stringify({ repo: "me/data", secret: "S".repeat(30) }),
   );
-  assert.equal(tracker.legacyRecoveryRecord().folder, "devices", "root folder");
+  assert.equal(tracker.legacyRecoveryRecords()[0].folder, "devices", "root folder");
+});
+
+test("part-way through the old folder move, there is one old record per folder", () => {
+  const { context, tracker, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  storage.set(
+    "ettGithubSync",
+    JSON.stringify({
+      repo: "me/data",
+      project: "squirrel-tracks",
+      secret: "S".repeat(30),
+      legacyDir: "devices",
+    }),
+  );
+  const records = tracker.legacyRecoveryRecords();
+  assert.deepEqual(
+    records.map((record) => record.folder),
+    ["squirrel-tracks/devices", "devices"],
+  );
+  assert.ok(records.every((record) => record.legacyFolder === undefined));
+  const downloads = [];
+  tracker.download = (blob, name) => downloads.push(name);
+  tracker.downloadLegacyRecoveryRecord();
+  assert.match(downloads[0], /-1-of-2\.json$/);
+  assert.match(downloads[1], /-2-of-2\.json$/);
 });
 
 test("removing the old sync settings asks, warns when no record was downloaded, and keeps the new sync", () => {
@@ -1235,9 +1262,10 @@ test("removing the old sync settings asks, warns when no record was downloaded, 
   assert.ok(storage.has("ettGithubSync"), "declining keeps everything");
   assert.match(messages[0], /WITHOUT downloading/);
 
-  tracker.legacyRecordDownloaded = true;
+  tracker.legacyRecordDownloadStarted = true;
   tracker.removeLegacySyncSettings(); // accepted
   assert.doesNotMatch(messages[1], /WITHOUT/);
+  assert.match(messages[1], /saved somewhere safe.*blocked or cancelled/);
   for (const key of ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"])
     assert.equal(storage.has(key), false, `${key} removed`);
   assert.ok(storage.has("squirrel-tracks:sync-connection"), "the new sync is untouched");
