@@ -1070,3 +1070,41 @@ test("the recovery record is the package's, for this app, and the reminder is st
   assert.equal(tracker.recoveryReminder.due(), false);
   assert.ok(storage.has("squirrel-tracks:recovery-reminder"));
 });
+
+test("Connect uses a recovery record that was chosen but not yet applied", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub();
+  const used = [];
+  github.joinFromRecord = (record) => {
+    used.push(record.app);
+    github.settings = { repo: record.repo };
+  };
+  tracker.github = github;
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/data", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  Object.assign(elements, {
+    recoveryFile: { files: [] },
+    recoveryPaste: { value: LocalFirstRepoSync.recoveryRecordToJSON(record) },
+    recoveryRestoreError: { hidden: true },
+    githubRepo: { value: "me/data" },
+    githubToken: { value: "github_pat_secret" },
+    githubError: { hidden: true },
+    githubSaveBtn: { disabled: false },
+  });
+  tracker.renderGithubDialog = () => {};
+  await tracker.connectGithub();
+  assert.deepEqual(used, ["squirrel-tracks"], "the record was used before connecting");
+  assert.deepEqual(
+    github.calls.map((call) => call[0]),
+    ["connect"],
+  );
+
+  // A record that cannot be used stops the connection and says why.
+  github.calls.length = 0;
+  elements.recoveryPaste.value = "not a record";
+  await tracker.connectGithub();
+  assert.deepEqual(github.calls, []);
+  assert.equal(elements.recoveryRestoreError.hidden, false);
+});

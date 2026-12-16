@@ -342,9 +342,19 @@ class GridTaskTracker {
     this.closeGithubDialog();
   }
 
+  /** A record chosen or pasted in the restore section, not yet used. */
+  hasPendingRecord() {
+    return Boolean(
+      document.getElementById("recoveryFile")?.files?.[0] ||
+      document.getElementById("recoveryPaste")?.value.trim(),
+    );
+  }
+
+  /** Use the chosen or pasted recovery record. True when it was used. */
   async restoreFromRecord() {
     const error = document.getElementById("recoveryRestoreError");
     error.hidden = true;
+    let used = false;
     try {
       const file = document.getElementById("recoveryFile").files?.[0];
       const text = file
@@ -352,12 +362,15 @@ class GridTaskTracker {
         : document.getElementById("recoveryPaste").value;
       this.github.joinFromRecord(LocalFirstRepoSync.parseRecoveryRecord(text));
       document.getElementById("recoveryPaste").value = "";
+      document.getElementById("recoveryFile").value = "";
       document.getElementById("githubRepo").value = this.github.settings.repo;
+      used = true;
     } catch (problem) {
       error.textContent = problem.message;
       error.hidden = false;
     }
     this.renderGithubDialog();
+    return used;
   }
 
   async replaceOwnGithubFile() {
@@ -377,6 +390,9 @@ class GridTaskTracker {
     error.hidden = true;
     button.disabled = true;
     try {
+      // A record that was chosen but not yet used would be ignored, and connecting without its key
+      // is refused when the repository already holds data. Use it first.
+      if (this.hasPendingRecord() && !(await this.restoreFromRecord())) return;
       const result = await this.github.connect({
         repo: document.getElementById("githubRepo").value,
         token: token.value,
