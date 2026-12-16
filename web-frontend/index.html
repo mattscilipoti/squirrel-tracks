@@ -753,7 +753,7 @@
         const linkProblem =
           !joinedPeers &&
           !joinedGithub &&
-          /(^#|&)(repo|github|pair)=/.test(location.hash);
+          /(^#|&)(repo|github|pair|project|secret)=/.test(location.hash);
         // Either way the fragment holds a secret: do not leave it in the address bar.
         if (joinedPeers || joinedGithub || linkProblem)
           history.replaceState(null, "", location.pathname + location.search);
@@ -767,7 +767,7 @@
         // A link pasted into a tab that is already open changes only the hash, so the page
         // does not reload: handle it here too.
         window.addEventListener("hashchange", () => {
-          if (!/(^#|&)(repo|github|pair)=/.test(location.hash)) return;
+          if (!/(^#|&)(repo|github|pair|project|secret)=/.test(location.hash)) return;
           const joined =
             sync?.joinFromHash(location.hash) || github.joinFromLink(location.hash);
           history.replaceState(null, "", location.pathname + location.search);
