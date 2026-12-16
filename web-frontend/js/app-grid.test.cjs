@@ -96,6 +96,7 @@ function fixture(date = "2026-10-14", options = {}) {
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
     },
   });
   for (const file of [
@@ -1182,4 +1183,94 @@ test("settings from the earlier sync format get a notice, not silence", () => {
   notices.length = 0;
   tracker.noticeLegacySync();
   assert.equal(notices.length, 0, "and not once the new sync is set up");
+});
+
+const OLD_SETTINGS = JSON.stringify({
+  repo: "me/data",
+  project: "squirrel-tracks",
+  secret: "S".repeat(30),
+  token: "github_pat_" + "T".repeat(30),
+});
+
+test("the old recovery record keeps the old secret and never the token", () => {
+  const { context, tracker, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  assert.equal(tracker.legacyRecoveryRecord(), null, "nothing without old settings");
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  const record = tracker.legacyRecoveryRecord();
+  assert.equal(record.schema, "local-first-recovery/1");
+  assert.equal(record.repo, "me/data");
+  assert.equal(record.folder, "squirrel-tracks/devices");
+  assert.equal(record.secret, "S".repeat(30));
+  assert.equal(JSON.stringify(record).includes("github_pat_"), false);
+  storage.set(
+    "ettGithubSync",
+    JSON.stringify({ repo: "me/data", secret: "S".repeat(30) }),
+  );
+  assert.equal(tracker.legacyRecoveryRecord().folder, "devices", "root folder");
+});
+
+test("removing the old sync settings asks, warns when no record was downloaded, and keeps the new sync", () => {
+  const messages = [];
+  const { tracker, storage } = fixture("2026-10-15", {
+    confirm: (message) => (messages.push(message), messages.length > 1),
+  });
+  tracker.renderGithubDialog = () => {};
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  storage.set("ettGithubDeviceId", "0123456789abcdef");
+  storage.set("ettRecoveryStatus", "{}");
+  storage.set("squirrel-tracks:sync-connection", "{}");
+
+  tracker.removeLegacySyncSettings(); // declined
+  assert.ok(storage.has("ettGithubSync"), "declining keeps everything");
+  assert.match(messages[0], /WITHOUT downloading/);
+
+  tracker.legacyRecordDownloaded = true;
+  tracker.removeLegacySyncSettings(); // accepted
+  assert.doesNotMatch(messages[1], /WITHOUT/);
+  for (const key of ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"])
+    assert.equal(storage.has(key), false, `${key} removed`);
+  assert.ok(storage.has("squirrel-tracks:sync-connection"), "the new sync is untouched");
+});
+
+test("the old settings section shows only while the new sync is ok", () => {
+  const { context, tracker, elements, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  const flag = () => ({ hidden: true });
+  Object.assign(elements, {
+    githubModal: { classList: { contains: () => false } },
+    githubSetup: flag(),
+    githubConnected: flag(),
+    githubPublicWarning: flag(),
+    githubJoinNote: flag(),
+    githubTokenNote: flag(),
+    githubOwnProblem: flag(),
+    githubReplaceBtn: flag(),
+    githubOwnProblemText: { textContent: "" },
+    githubRepoName: { textContent: "" },
+    githubStatus: { textContent: "" },
+    githubLastSync: { textContent: "" },
+    githubLink: { value: "" },
+    githubRepo: { value: "" },
+    recoveryStatus: { textContent: "", classList: { toggle() {} } },
+    legacySection: flag(),
+  });
+  const github = fakeGithub({
+    settings: { repo: "me/data", token: "t".repeat(30) },
+    syncLink: () => "",
+  });
+  tracker.github = github;
+  github.state = "ok";
+  tracker.renderGithubDialog();
+  assert.equal(elements.legacySection.hidden, true, "no old settings");
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  tracker.renderGithubDialog();
+  assert.equal(elements.legacySection.hidden, false);
+  github.state = "error";
+  tracker.renderGithubDialog();
+  assert.equal(
+    elements.legacySection.hidden,
+    true,
+    "not while the new sync has a problem",
+  );
 });

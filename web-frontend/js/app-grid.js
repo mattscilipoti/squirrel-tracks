@@ -9,6 +9,9 @@
 const APP_ID = "squirrel-tracks";
 // First line of the exports made before the sync package; still importable.
 const OLD_BACKUP_HEADER = "ETTBACKUP1\n";
+// What the earlier sync format (v1) kept in localStorage: connection (repo, secret, token), device id,
+// recovery-reminder status.
+const LEGACY_SYNC_KEYS = ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"];
 
 class GridTaskTracker {
   /** Non-secret reminder state (when the recovery record was last confirmed or snoozed). */
@@ -217,6 +220,60 @@ class GridTaskTracker {
     );
   }
 
+  /** The earlier sync format's saved connection, or null. Holds a secret and a token: never log it. */
+  legacySyncSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ettGithubSync"));
+      return typeof saved?.repo === "string" && typeof saved?.secret === "string"
+        ? saved
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The old (v1) recovery record: repo, folder and secret, never the token. */
+  legacyRecoveryRecord(now = new Date()) {
+    const saved = this.legacySyncSettings();
+    if (!saved) return null;
+    return {
+      schema: "local-first-recovery/1",
+      app: APP_ID,
+      appUrl: `${location.origin}${location.pathname}`,
+      repo: saved.repo,
+      folder: saved.project ? `${saved.project}/devices` : "devices",
+      secret: saved.secret,
+      format: {
+        version: 1,
+        kdf: "PBKDF2-SHA256",
+        iterations: 200000,
+        saltLabel: "squirrel-tracks-github-sync-v1",
+        cipher: "AES-GCM",
+      },
+      createdAt: now.toISOString(),
+    };
+  }
+
+  downloadLegacyRecoveryRecord() {
+    const record = this.legacyRecoveryRecord();
+    if (!record) return;
+    this.download(
+      new Blob([JSON.stringify(record, null, 2)], { type: "application/json" }),
+      `squirrel-tracks-old-sync-recovery-${TimeCalculations.localDate(new Date())}.json`,
+    );
+    this.legacyRecordDownloaded = true;
+  }
+
+  removeLegacySyncSettings() {
+    const warning = this.legacyRecordDownloaded
+      ? "Remove the old sync settings from this device? The old access token and secret are deleted here. Your data and the new sync are not changed."
+      : "Remove the old sync settings from this device WITHOUT downloading the old recovery record? The old secret is deleted here and cannot be read back, so the old files could no longer be decrypted from this browser. Your data and the new sync are not changed.";
+    if (!confirm(warning)) return;
+    for (const key of LEGACY_SYNC_KEYS) localStorage.removeItem(key);
+    this.legacyRecordDownloaded = false;
+    this.renderGithubDialog();
+  }
+
   /** Settings left by the earlier sync format (v1) are not read: say what to do. */
   noticeLegacySync() {
     if (!localStorage.getItem("ettGithubSync") || this.github?.settings) return;
@@ -225,7 +282,7 @@ class GridTaskTracker {
       [
         "This version syncs in a new format and cannot read the earlier sync settings. Your data on this device is intact.",
         "To keep syncing: take a backup in the old version, start a fresh sync here (Advanced → Sync with GitHub), then import the backup.",
-        "The old files and settings are left untouched. Once you have moved, revoke the old access token on GitHub.",
+        "The old files and settings are left untouched. Once you have moved, remove the old settings in Advanced → Sync with GitHub, and revoke the old access token on GitHub unless you enter it again for the new sync.",
       ],
       { problem: true },
     );
@@ -288,6 +345,10 @@ class GridTaskTracker {
     document.getElementById("githubOwnProblemText").textContent = ownProblem
       ? status.message
       : "";
+    // Offered only once the new sync works, so the old settings are never the last copy of a working setup.
+    document.getElementById("legacySection").hidden = !(
+      status.state === "ok" && this.legacySyncSettings()
+    );
     this.renderRecoverySection();
     document.getElementById("githubLink").value =
       this.github.syncLink(`${location.origin}${location.pathname}`) || "";
@@ -862,6 +923,8 @@ class GridTaskTracker {
       document.getElementById(id).addEventListener("click", handler);
     onClick("githubChangeTokenBtn", () => this.changeGithubToken());
     onClick("githubReplaceBtn", () => this.replaceOwnGithubFile());
+    onClick("legacyDownloadBtn", () => this.downloadLegacyRecoveryRecord());
+    onClick("legacyRemoveBtn", () => this.removeLegacySyncSettings());
     onClick("recoveryDownloadBtn", () => this.downloadRecoveryRecord());
     onClick("recoveryCopyBtn", () => this.copyRecoveryText());
     onClick("recoveryStartVerifyBtn", () => this.startRecoveryVerify());

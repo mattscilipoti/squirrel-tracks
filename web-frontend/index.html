@@ -128,6 +128,24 @@
               Replace this device's file
             </button>
           </p>
+          <div id="legacySection" hidden>
+            <h3>Old sync settings on this device</h3>
+            <p class="help-text">
+              This device still holds the access token and secret of the earlier sync
+              format (v1). They are no longer used. Download the old recovery record first
+              if you may want to read the old files later (the record holds the old
+              secret, never the token), then remove them. Afterwards, revoke the old token
+              on GitHub unless you entered it again for the new sync.
+            </p>
+            <div class="modal-buttons">
+              <button id="legacyDownloadBtn" type="button" class="btn btn-secondary">
+                Download old recovery record
+              </button>
+              <button id="legacyRemoveBtn" type="button" class="btn btn-danger">
+                Remove old sync settings
+              </button>
+            </div>
+          </div>
           <div id="recoverySection">
             <h3>Recovery record</h3>
             <p id="recoveryStatus" class="help-text" role="status"></p>

@@ -221,7 +221,12 @@ Move your data through a backup:
 2. Open the **new** app and start a **fresh** sync: a new repository, or a different project folder. Do not
    point it at the old repository's `squirrel-tracks/` folder.
 3. **Import** the backup, then open the new sync link on your other device and confirm both show the same data.
-4. Keep the old v1 files and the old app's settings until you are sure; delete them last.
+4. Keep the old v1 files and the old app's settings until you are sure; delete them last. Once both
+   devices match, each browser shows **Old sync settings on this device** in the Sync with GitHub dialog
+   (only while the new sync is working). **Download old recovery record** saves the old secret (never the
+   token) so the old files can still be read later; **Remove old sync settings** then deletes the old
+   token, secret and reminder state from that browser. Revoke the old token on GitHub afterwards, unless
+   you entered it again for the new sync.
 
 Until then, if the old app says a file is "wrong key", "newer" or "damaged", do not delete or replace it: that
 report was caused by a download bug (GitHub's contents API converts some small files), which the new package
