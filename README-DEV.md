@@ -8,7 +8,7 @@ command list.
 ## Setup
 
 The devcontainer installs everything (Ruby only for the static server, Node for tests and tools).
-Without it you need Node 20 or newer, plus Ruby with Bundler for `npm start`, or any static file
+Without it you need Node 22.12 or newer, plus Ruby with Bundler for `npm start`, or any static file
 server pointed at `web-frontend/`.
 
 ```bash
@@ -57,7 +57,7 @@ ID, so every day shows the new name.
 `npm test` runs `web-frontend/js/*.test.cjs` and `scripts/*.test.cjs` on Node's built-in runner.
 `yjs` (from `npm ci`) serves as a real in-memory store. Tests supply explicit dates and times, so
 they need no browser or mocked clock. `app-grid.test.cjs` runs the browser scripts in a `vm`
-context with hand-built DOM fakes; the sync tests run against `scripts/fake-github.cjs`.
+context with hand-built DOM fakes; the sync tests run against the package's `FakeGitHub` (`local-first-repo-sync/testing`).
 
 ## Deploying to GitHub Pages
 

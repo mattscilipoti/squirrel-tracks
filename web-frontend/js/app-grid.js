@@ -4,7 +4,22 @@
  * Data lives in a DataStore (a Yjs document persisted in IndexedDB). This class keeps
  * the selected day in memory for rendering and writes every edit through to the store.
  */
+// Names the sync key and the stored settings (squirrel-tracks:sync-connection, ...). Never change it:
+// every synced file becomes unreadable.
+const APP_ID = "squirrel-tracks";
+// First line of the exports made before the sync package; still importable.
+const OLD_BACKUP_HEADER = "ETTBACKUP1\n";
+
 class GridTaskTracker {
+  /** Non-secret reminder state (when the recovery record was last confirmed or snoozed). */
+  get recoveryReminder() {
+    this.recoveryReminderState ??= new LocalFirstRepoSync.RecoveryReminder({
+      storage: localStorage,
+      appId: APP_ID,
+    });
+    return this.recoveryReminderState;
+  }
+
   constructor(store, sync = null, github = null) {
     this.store = store;
     this.sync = sync;
@@ -110,11 +125,15 @@ class GridTaskTracker {
   syncStatusInfo() {
     const github = this.github?.status();
     const peers = this.sync?.isPaired() ? this.sync.peerCount : 0;
-    if (["error", "own-file-unreadable", "needs-update"].includes(github?.state))
+    if (
+      ["error", "own-file-unreadable", "needs-app-update", "rollback"].includes(
+        github?.state,
+      )
+    )
       return { state: github.state, icon: "⚠", message: github.message };
     if (github?.state === "needs-token")
       return { state: "needs-token", icon: "⚠", message: github.message };
-    if (peers > 0 || !github || github.state === "off") {
+    if (peers > 0 || !github || github.state === "not-set-up") {
       const info = this.peerStatusInfo();
       // Nothing is syncing: say so, and say how to start.
       if (info.state === "local-only" && github)
@@ -220,13 +239,6 @@ class GridTaskTracker {
     document.getElementById("githubPublicWarning").hidden = !this.githubPublic;
     document.getElementById("githubJoinNote").hidden = !(settings && !settings.token);
     document.getElementById("githubTokenNote").hidden = !this.changingToken;
-    document.getElementById("githubMigrateNote").hidden = !(
-      this.changingToken &&
-      settings?.token &&
-      !settings.project
-    );
-    document.getElementById("githubLegacyNote").hidden = !settings?.legacyDir;
-    document.getElementById("githubLegacyDir").textContent = settings?.legacyDir || "";
     if (!connected) {
       const repoInput = document.getElementById("githubRepo");
       if (settings && !repoInput.value) repoInput.value = settings.repo;
@@ -241,29 +253,31 @@ class GridTaskTracker {
     document.getElementById("githubLastSync").textContent = this.github.lastSuccess
       ? `Last pulled ${when(this.github.lastPull)}; last published ${when(this.github.lastPush)}; last edit here ${when(this.github.lastLocalChange)}.${checked}`
       : `Not synced yet.${checked}`;
-    const state = this.github.status().state;
-    const ownProblem = state === "own-file-unreadable" || state === "needs-update";
+    const status = this.github.status();
+    const ownProblem =
+      status.state === "own-file-unreadable" || status.state === "needs-app-update";
     document.getElementById("githubOwnProblem").hidden = !ownProblem;
     document.getElementById("githubReplaceBtn").hidden =
-      state !== "own-file-unreadable" || this.github.status().canReplace === false;
+      status.state !== "own-file-unreadable" || status.canReplace === false;
     document.getElementById("githubOwnProblemText").textContent = ownProblem
-      ? this.github.status().message
+      ? status.message
       : "";
     this.renderRecoverySection();
     document.getElementById("githubLink").value =
-      this.github.link(`${location.origin}${location.pathname}`) || "";
+      this.github.syncLink(`${location.origin}${location.pathname}`) || "";
   }
 
   // ── Recovery record ─────────────────────────────────────────────────────────
 
   recoveryRecord() {
-    return Recovery.build(this.github.settings, {
+    return LocalFirstRepoSync.buildRecoveryRecord(this.github.settings, {
+      appId: APP_ID,
       appUrl: `${location.origin}${location.pathname}`,
     });
   }
 
   renderRecoverySection() {
-    const status = Recovery.status(localStorage);
+    const status = this.recoveryReminder.status();
     document.getElementById("recoveryStatus").textContent = status.verifiedAt
       ? `Confirmed saved on ${new Date(status.verifiedAt).toLocaleDateString()}.`
       : "Not saved yet: without it, losing every device means losing your data.";
@@ -275,14 +289,18 @@ class GridTaskTracker {
   downloadRecoveryRecord() {
     const record = this.recoveryRecord();
     this.download(
-      new Blob([Recovery.toJSON(record)], { type: "application/json" }),
+      new Blob([LocalFirstRepoSync.recoveryRecordToJSON(record)], {
+        type: "application/json",
+      }),
       `squirrel-tracks-recovery-${TimeCalculations.localDate(new Date())}.json`,
     );
   }
 
   async copyRecoveryText() {
     try {
-      await navigator.clipboard.writeText(Recovery.toText(this.recoveryRecord()));
+      await navigator.clipboard.writeText(
+        LocalFirstRepoSync.recoveryRecordToText(this.recoveryRecord()),
+      );
     } catch {
       alert("Could not copy. Use Download record instead.");
     }
@@ -290,7 +308,7 @@ class GridTaskTracker {
 
   startRecoveryVerify() {
     const { secret } = this.github.settings;
-    this.recoveryPositions = Recovery.challenge(secret, (max) =>
+    this.recoveryPositions = LocalFirstRepoSync.pickChallengePositions(secret, (max) =>
       Math.floor(Math.random() * max),
     );
     document.getElementById("recoveryPrompt").textContent =
@@ -304,7 +322,7 @@ class GridTaskTracker {
     const { secret } = this.github.settings;
     const error = document.getElementById("recoveryError");
     if (
-      !Recovery.checkAnswer(
+      !LocalFirstRepoSync.checkChallengeAnswer(
         secret,
         this.recoveryPositions,
         document.getElementById("recoveryAnswer").value,
@@ -314,13 +332,13 @@ class GridTaskTracker {
       error.hidden = false;
       return;
     }
-    Recovery.markVerified(localStorage);
+    this.recoveryReminder.markVerified();
     document.getElementById("recoveryVerify").hidden = true;
     this.renderRecoverySection();
   }
 
   snoozeRecovery() {
-    Recovery.snooze(localStorage);
+    this.recoveryReminder.snooze();
     this.closeGithubDialog();
   }
 
@@ -332,7 +350,7 @@ class GridTaskTracker {
       const text = file
         ? await file.text()
         : document.getElementById("recoveryPaste").value;
-      this.github.joinFromRecord(Recovery.parse(text));
+      this.github.joinFromRecord(LocalFirstRepoSync.parseRecoveryRecord(text));
       document.getElementById("recoveryPaste").value = "";
       document.getElementById("githubRepo").value = this.github.settings.repo;
     } catch (problem) {
@@ -1714,7 +1732,8 @@ class GridTaskTracker {
     this.download(
       new Blob(
         [
-          Recovery.wrapBackup(this.store.encodeState(), {
+          LocalFirstRepoSync.wrapBackup(this.store.encodeState(), {
+            app: APP_ID,
             version: globalThis.APP_VERSION?.commit || "",
           }),
         ],
@@ -1732,7 +1751,10 @@ class GridTaskTracker {
       const rows = JSON.parse(new TextDecoder().decode(bytes));
       summary = `Imported ${this.store.importSupabaseExport(rows)} days.`;
     } else {
-      const { meta, state } = Recovery.unwrapBackup(bytes);
+      // Exports made before the sync package start with ETTBACKUP1.
+      const { meta, state } = LocalFirstRepoSync.unwrapBackup(bytes, {
+        headers: [OLD_BACKUP_HEADER, LocalFirstRepoSync.BACKUP_HEADER],
+      });
       this.store.applyState(state);
       summary = meta?.createdAt
         ? `Backup from ${new Date(meta.createdAt).toLocaleString()} merged.`
@@ -1783,6 +1805,6 @@ window.addEventListener?.("app-store-ready", (event) => {
   // Arrived from a sync link: ask for this device's token straight away.
   if (event.detail.linkProblem) window.tracker.showSyncLinkProblem();
   if (window.tracker.github?.needsToken()) window.tracker.openGithubDialog();
-  else if (window.tracker.github?.isConfigured() && Recovery.due(localStorage))
+  else if (window.tracker.github?.isConfigured() && window.tracker.recoveryReminder.due())
     window.tracker.openGithubDialog();
 });
