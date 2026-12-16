@@ -236,12 +236,17 @@ class GridTaskTracker {
   legacyRecoveryRecord(now = new Date()) {
     const saved = this.legacySyncSettings();
     if (!saved) return null;
+    // Older saves used legacy: true for the repository-root folder.
+    const legacyFolder = saved.legacyDir || (saved.legacy === true ? "devices" : "");
     return {
       schema: "local-first-recovery/1",
       app: APP_ID,
       appUrl: `${location.origin}${location.pathname}`,
       repo: saved.repo,
       folder: saved.project ? `${saved.project}/devices` : "devices",
+      // A device part-way through moving into a project folder still reads its old folder, which can
+      // hold files not merged yet.
+      ...(legacyFolder ? { legacyFolder } : {}),
       secret: saved.secret,
       format: {
         version: 1,
@@ -281,7 +286,7 @@ class GridTaskTracker {
       "Sync needs to be set up again",
       [
         "This version syncs in a new format and cannot read the earlier sync settings. Your data on this device is intact.",
-        "To keep syncing: take a backup in the old version, start a fresh sync here (Advanced → Sync with GitHub), then import the backup.",
+        "To keep syncing: use Advanced → Back up here (this version still has this device's data), then start a fresh sync in a NEW, EMPTY repository (Advanced → Sync with GitHub), then import the backup. A repository that holds the earlier files is refused.",
         "The old files and settings are left untouched. Once you have moved, remove the old settings in Advanced → Sync with GitHub, and revoke the old access token on GitHub unless you enter it again for the new sync.",
       ],
       { problem: true },
@@ -451,6 +456,12 @@ class GridTaskTracker {
     error.hidden = true;
     let used = false;
     try {
+      // Applying a record replaces the connection and, with a saved token, would start syncing
+      // before the entered token is checked. Only a device that is not syncing may restore.
+      if (this.github.isConfigured())
+        throw new Error(
+          "This device is already syncing. To restore from a record, press Disconnect this device first.",
+        );
       const file = document.getElementById("recoveryFile").files?.[0];
       const text = file
         ? await file.text()
@@ -490,23 +501,11 @@ class GridTaskTracker {
     try {
       // A record that was chosen but not yet used would be ignored, and connecting without its key
       // is refused when the repository already holds data. Use it first.
-      // If the token then fails, the connection this device had is put back.
-      const connectionKey = `${APP_ID}:sync-connection`;
-      const before = this.hasPendingRecord() ? localStorage.getItem(connectionKey) : null;
       if (this.hasPendingRecord() && !(await this.restoreFromRecord())) return;
-      let result;
-      try {
-        result = await this.github.connect({
-          repo: document.getElementById("githubRepo").value,
-          token: token.value,
-        });
-      } catch (problem) {
-        if (before !== null && localStorage.getItem(connectionKey) !== before) {
-          localStorage.setItem(connectionKey, before);
-          this.github.start();
-        }
-        throw problem;
-      }
+      const result = await this.github.connect({
+        repo: document.getElementById("githubRepo").value,
+        token: token.value,
+      });
       this.githubPublic = !result.private;
       this.changingToken = false;
       token.value = "";

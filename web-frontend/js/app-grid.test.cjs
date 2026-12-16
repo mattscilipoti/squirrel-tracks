@@ -882,6 +882,9 @@ function fakeGithub(overrides = {}) {
     lastSuccess: null,
     calls: [],
     onChange() {},
+    isConfigured() {
+      return false;
+    },
     status() {
       return { state: this.state, message: this.message };
     },
@@ -1147,17 +1150,10 @@ test("closing the dialog drops a chosen recovery record", () => {
   assert.equal(elements.recoveryFile.value, "");
 });
 
-test("a failed token puts back the connection the record replaced", async () => {
-  const { tracker, elements, storage } = fixture("2026-10-15");
-  const key = "squirrel-tracks:sync-connection";
-  storage.set(key, '{"repo":"me/old","token":"t"}');
-  const github = fakeGithub({ failWith: "GitHub rejected the access token" });
-  github.joinFromRecord = () => {
-    storage.set(key, '{"repo":"me/other"}');
-    github.settings = { repo: "me/other" };
-  };
-  let started = 0;
-  github.start = () => started++;
+test("a device that is already syncing refuses a recovery record, so nothing is replaced unverified", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub({ isConfigured: () => true });
+  github.joinFromRecord = () => assert.fail("must not be used while syncing");
   tracker.github = github;
   tracker.renderGithubDialog = () => {};
   const record = LocalFirstRepoSync.buildRecoveryRecord(
@@ -1166,9 +1162,40 @@ test("a failed token puts back the connection the record replaced", async () => 
   );
   restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
   await tracker.connectGithub();
-  assert.equal(storage.get(key), '{"repo":"me/old","token":"t"}');
-  assert.equal(started, 1, "sync resumes with the old connection");
+  assert.deepEqual(github.calls, [], "no connection attempt");
+  assert.match(elements.recoveryRestoreError.textContent, /already syncing.*Disconnect/);
+  assert.notEqual(elements.recoveryPaste.value, "", "the record stays for a retry");
+});
+
+test("a rejected token after a restore keeps the restored key, so a corrected token can retry", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub({ failWith: "GitHub rejected the access token" });
+  let restored = 0;
+  github.isConfigured = () => false;
+  github.joinFromRecord = () => {
+    restored++;
+    github.settings = { repo: "me/other" };
+  };
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
+  await tracker.connectGithub();
   assert.equal(elements.githubError.hidden, false);
+  assert.equal(restored, 1);
+  assert.ok(github.settings, "the restored key is still there for the retry");
+  // The retry has no record left to apply; connect() alone succeeds with the saved key.
+  github.failWith = null;
+  elements.recoveryPaste.value = "";
+  await tracker.connectGithub();
+  assert.equal(restored, 1);
+  assert.deepEqual(
+    github.calls.map((call) => call[0]),
+    ["connect", "connect"],
+  );
 });
 
 test("settings from the earlier sync format get a notice, not silence", () => {

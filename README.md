@@ -218,8 +218,9 @@ The earlier app version wrote format v1 files (`squirrel-tracks/devices/` or `de
 Move your data through a backup:
 
 1. On the **old** app: Advanced → **Back up**, and check the file opens (Import it into a dev copy).
-2. Open the **new** app and start a **fresh** sync: a new repository, or a different project folder. Do not
-   point it at the old repository's `squirrel-tracks/` folder.
+2. Open the **new** app and start a **fresh** sync in a **new, empty private repository**. The app has no
+   project-folder choice, and a repository that already holds the old `devices/` files in
+   `squirrel-tracks/` is refused. Do not reuse the old repository.
 3. **Import** the backup, then open the new sync link on your other device and confirm both show the same data.
 4. Keep the old v1 files and the old app's settings until you are sure; delete them last. Once both
    devices match, each browser shows **Old sync settings on this device** in the Sync with GitHub dialog
