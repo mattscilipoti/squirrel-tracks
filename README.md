@@ -217,11 +217,16 @@ The earlier app version wrote format v1 files (`squirrel-tracks/devices/` or `de
 `#github=`). The current one writes format v2 and cannot read them, and there is no automatic migration.
 Move your data through a backup:
 
-1. On the **old** app: Advanced → **Back up**, and check the file opens (Import it into a dev copy).
+1. On the **old** app, first let every device sync (open it, wait for **Synced with GitHub**). A backup holds
+   only what that browser has merged, so a device with offline edits, or data that only sits in an old
+   file, is missing from the others' backups. Then do Advanced → **Back up** on **every device that may
+   hold changes the others lack**, and check each file opens (Import it into a dev copy). Importing
+   several backups is safe: Import merges. Keep the old repository and its files until you have checked
+   the new data against every device.
 2. Open the **new** app and start a **fresh** sync in a **new, empty private repository**. The app has no
    project-folder choice, and a repository that already holds the old `devices/` files in
    `squirrel-tracks/` is refused. Do not reuse the old repository.
-3. **Import** the backup, then open the new sync link on your other device and confirm both show the same data.
+3. **Import** the backups (all of them, if you made more than one), then open the new sync link on your other device and confirm both show the same data.
 4. Keep the old v1 files and the old app's settings until you are sure; delete them last. Once both
    devices match, each browser shows **Old sync settings on this device** in the Sync with GitHub dialog
    (only while the new sync is working). **Download old recovery record** saves the old secret (never the
