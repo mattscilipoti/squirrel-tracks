@@ -12,7 +12,7 @@ Browser (vanilla JS)
   → GridTaskTracker (in-memory copy of the selected day, rendering, UI)
   → DataStore (the only code that touches Yjs)
   → Y.Doc  ⇄  IndexedDB ("squirrel-tracks", via y-indexeddb)
-          ⇄  a private GitHub repository (encrypted files, github-sync.js)
+          ⇄  a private GitHub repository (encrypted files, local-first-repo-sync)
           ⇄  live paired devices (optional, via y-webrtc)
 ```
 
@@ -58,45 +58,39 @@ Merge rules:
 Not shared between devices: the selected date and "follow today" (`ettDeviceState`),
 the reminder interval, bell and volume (`ettReminderSettings`).
 
-### GitHub sync (`web-frontend/js/github-sync.js`)
+### GitHub sync (the `local-first-repo-sync` package)
 
-`GitHubSync` stores each device's full Yjs state as one encrypted file, `[<project>/]devices/<deviceId>.bin`, in a
-private repository, using the REST contents API directly from the browser (api.github.com allows
-CORS, including `Authorization`, `If-None-Match` and `PUT`). Devices never write each other's files, so
-there are no write conflicts; each merges the others' files with `Y.applyUpdate`.
+Sync and recovery are not in this repository. They come from the package
+[local-first-repo-sync](https://github.com/mattscilipoti/local-first-repo-sync), pinned to a commit in
+`package.json` and bundled into `vendor/yjs.js` (exposed as `repoSync`; `index.html` puts it on
+`window.LocalFirstRepoSync` for `app-grid.js`). Its `README.md` and `SPEC.md` are the authority for the file
+format, encryption, merge rules, status codes and recovery record; this file only records how the app uses it.
+**The package is experimental and has not been independently security-reviewed.**
 
-- **Settings** (localStorage `ettGithubSync`, per device): `repo`, `secret`, `token`, `deviceId`.
-  The `token` (fine-grained, one repository, Contents read/write) never leaves the device. The link
-  `…/#github=<owner/name>&secret=<secret>[&project=<folder>]` carries repo, secret and project folder only, and the device asks for its own
-  token. The fragment is not sent to servers.
-- **Encryption:** AES-GCM, key = PBKDF2-SHA256 (200k iterations) of the secret. File layout is
-  `[1][12-byte IV][ciphertext]`. A file that fails to decrypt is skipped and reported (key mismatch or
-  tampering); it never reaches the document. A file whose version byte is newer than 1 is never read or
-  overwritten (`needs-update`). A device's **own** file that cannot be read is held (`own-file-unreadable`,
-  no push) until the user confirms `replaceOwnFile()`; it is never replaced silently. `lastPull`,
-  `lastPush` and `lastLocalChange` are tracked separately.
-- **Recovery:** `js/recovery.js` builds the versioned recovery record (repo, folder, secret, format
-  parameters), the masked verification challenge, reminder status (non-secret, in localStorage) and the
-  `.ettbackup` wrapper (magic line + JSON metadata + Yjs state; bare older backups still load).
-  `GitHubSync.joinFromRecord` restores settings from a record. `scripts/devices.cjs recover` merges all
-  readable files (optionally as of a date/commit via the contents API `ref`) into a backup.
-- **Project folder:** `GitHubSync.PROJECT` (`squirrel-tracks`) is the folder every new device uses, so the files are in `<project>/devices/`. `settings.project` is `""` (the repository root) only for setups from before project folders, and for links that name no folder. `GitHubSync.dir` is the folder; the recovery record's `folder` is the same path.
-- **Migration into a project folder:** connecting a device whose `settings.project` differs from the one it is connecting with (in practice: from the root into `squirrel-tracks`) keeps its key and sets `settings.legacyDir` to the old folder. While set, `pullLegacy()` also merges the old folder's files (read-only, tracked in `known` under `legacy/<name>`), marks the device dirty so the merged data is republished in the new folder, and clears `legacyDir` when the old folder returns 404. A device with no key refuses to start a new dataset when either folder already holds device files. Nothing in the old folder is ever written or deleted by the app.
-- **Pull:** list the device folder with `If-None-Match` (a 304 is cheap), download only files whose `sha` is not
-  already merged, decrypt, apply with origin `"github"`. A missing own file marks the device dirty so its
-  existing data is published.
-- **Push:** `PUT` the own file with the last known `sha`. A 409/422 means another tab of the same device
-  wrote it: pull (merging that), then retry once. Updates with origin `"github"` never mark the document
-  dirty, so pulled data is not pushed back.
-- **Schedule:** push 10 s after the last local change; poll every 60 s while the page is visible, on
-  `visibilitychange`, and on `online`. Offline errors keep the document dirty and recover on their own.
-- **Status:** `status()` returns `off`, `needs-token`, `syncing`, `ok`, `offline` or `error` with a plain
-  message; the footer prefers GitHub problems, then live peers, then GitHub's own state.
-- **One key per repository:** `connect()` reuses the secret only for the same repository; a different
-  repository gets a new secret (and the populated-repository check), so environments never share a key.
-  The device id is kept in its own storage key so a device keeps one file name across reconnects.
-- Every push is a commit. Sizes and timestamps are visible to anyone who can read the repository;
-  contents are not.
+- **Wiring** (`index.html`): `new RepoSync({ ...browserHooks(), appId: "squirrel-tracks", Y, doc, storage: localStorage })`.
+  The `appId` is part of the encryption key, so it must never change (`APP_ID` in `app-grid.js` repeats it).
+  The project folder defaults to the app id, so files are in `squirrel-tracks/devices/<deviceId>.bin`.
+- **Per-device storage:** `squirrel-tracks:sync-connection` (repo, project, secret, token),
+  `squirrel-tracks:device-id` and `squirrel-tracks:recovery-reminder`, plus `squirrel-tracks:highest-counters`, which belongs to the package (rollback counters per repository and project): the app never reads it. The
+  old `ettGithubSync` settings are left alone. The secret and token stay out of the shared document.
+- **Links:** `syncLink()` gives `…/#repo=<owner/name>[&project=<folder>]&secret=<secret>`; `joinFromLink()` reads a
+  whole link or its `#…` part. The old v1 `#github=` links are not accepted.
+- **Status:** `status()` returns `{ state, code, message }`. The footer and dialog key off `state`
+  (`not-set-up`, `needs-token`, `syncing`, `ok`, `offline`, `error`, `needs-app-update`,
+  `own-file-unreadable`, `rollback`); the wording is the package's defaults.
+- **Origin:** merges from the repository carry the Yjs origin `repo-sync`. The store treats any origin other than
+  its own as a remote change (`onRemoteChange`), and `RepoSync` does not publish them back.
+- **Recovery and backups:** `app-grid.js` calls `buildRecoveryRecord`, `pickChallengePositions`,
+  `checkChallengeAnswer`, `RecoveryReminder`, `wrapBackup` and `unwrapBackup`. Exports made before the swap
+  (`ETTBACKUP1`) still import.
+- **Restoring a record** goes through `joinFromRecord`. The package refuses to replace a connection that is
+  already set up (`record-replaces-connection`); the app asks the user and then passes `{ replaceConnection: true }`.
+  On `key-mismatch` / `this-device-key` the restore is offered and replaces after one confirmation.
+- **Format v2 only.** v1 files and links are not read and nothing migrates them; data moves by backup, a fresh
+  sync and import (README, "Moving from the earlier sync format").
+- **Command line:** `npm run devices` runs the package's `local-first-repo-sync --app squirrel-tracks`.
+- **Tests:** `web-frontend/js/repo-sync-app.test.cjs` runs two real `DataStore`s through the package's
+  `FakeGitHub` (`local-first-repo-sync/testing`). The protocol itself is tested in the package.
 
 ### Live pairing (`web-frontend/js/sync.js`)
 
@@ -142,20 +136,18 @@ device changed the same field.
 
 No build step. Serve with any static HTTP server (`web-frontend/start-server.sh`).
 
-| File                      | Purpose                                                                           |
-| ------------------------- | --------------------------------------------------------------------------------- |
-| `index.html`              | Entry point, delete-task dialog, module script that opens the store               |
-| `js/store.js`             | `DataStore` - the Yjs data layer, merging, import/export                          |
-| `js/github-sync.js`       | `GitHubSync` - encrypted sync through a private GitHub repository                 |
-| `js/sync.js`              | `PeerSync` - live pairing links and the WebRTC provider                           |
-| `js/recovery.js`          | `Recovery` - recovery record, verification challenge, backup file wrapper         |
-| `js/app-grid.js`          | `GridTaskTracker` - grid, tasks, dates, reminder, backup/import, pairing UI       |
-| `js/time-calculations.js` | Date/time utilities, interval math, activity summaries                            |
-| `js/remote-changes.js`    | `RemoteChanges` - pure diff/summary of the screen vs the store                    |
-| `js/version.js`           | Build stamp (overwritten by the deploy workflow)                                  |
-| `vendor/yjs.js`           | Bundled Yjs, y-indexeddb, y-webrtc, qrcode-generator. `npm run vendor`; commit it |
-| `vendor-src/entry.js`     | Input for the vendor bundle                                                       |
-| `css/style.css`           | All styles                                                                        |
+| File                      | Purpose                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `index.html`              | Entry point, delete-task dialog, module script that opens the store                                      |
+| `js/store.js`             | `DataStore` - the Yjs data layer, merging, import/export                                                 |
+| `js/sync.js`              | `PeerSync` - live pairing links and the WebRTC provider                                                  |
+| `js/app-grid.js`          | `GridTaskTracker` - grid, tasks, dates, reminder, backup/import, pairing UI                              |
+| `js/time-calculations.js` | Date/time utilities, interval math, activity summaries                                                   |
+| `js/remote-changes.js`    | `RemoteChanges` - pure diff/summary of the screen vs the store                                           |
+| `js/version.js`           | Build stamp (overwritten by the deploy workflow)                                                         |
+| `vendor/yjs.js`           | Bundled Yjs, y-indexeddb, y-webrtc, qrcode-generator, local-first-repo-sync. `npm run vendor`; commit it |
+| `vendor-src/entry.js`     | Input for the vendor bundle                                                                              |
+| `css/style.css`           | All styles                                                                                               |
 
 ### Tests
 

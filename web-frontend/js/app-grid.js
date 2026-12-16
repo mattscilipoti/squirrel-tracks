@@ -4,7 +4,27 @@
  * Data lives in a DataStore (a Yjs document persisted in IndexedDB). This class keeps
  * the selected day in memory for rendering and writes every edit through to the store.
  */
+// Names the sync key and the stored settings (squirrel-tracks:sync-connection, ...). Never change it:
+// every synced file becomes unreadable.
+const APP_ID = "squirrel-tracks";
+// First line of the exports made before the sync package; still importable.
+const OLD_BACKUP_HEADER = "ETTBACKUP1\n";
+// What the earlier sync format (v1) kept in localStorage: connection (repo, secret, token), device id,
+// recovery-reminder status.
+// Statuses that advise restoring from a recovery record: this device's key is the wrong one.
+const WRONG_KEY_CODES = ["key-mismatch", "this-device-key"];
+const LEGACY_SYNC_KEYS = ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"];
+
 class GridTaskTracker {
+  /** Non-secret reminder state (when the recovery record was last confirmed or snoozed). */
+  get recoveryReminder() {
+    this.recoveryReminderState ??= new LocalFirstRepoSync.RecoveryReminder({
+      storage: localStorage,
+      appId: APP_ID,
+    });
+    return this.recoveryReminderState;
+  }
+
   constructor(store, sync = null, github = null) {
     this.store = store;
     this.sync = sync;
@@ -110,11 +130,15 @@ class GridTaskTracker {
   syncStatusInfo() {
     const github = this.github?.status();
     const peers = this.sync?.isPaired() ? this.sync.peerCount : 0;
-    if (["error", "own-file-unreadable", "needs-update"].includes(github?.state))
+    if (
+      ["error", "own-file-unreadable", "needs-app-update", "rollback"].includes(
+        github?.state,
+      )
+    )
       return { state: github.state, icon: "⚠", message: github.message };
     if (github?.state === "needs-token")
       return { state: "needs-token", icon: "⚠", message: github.message };
-    if (peers > 0 || !github || github.state === "off") {
+    if (peers > 0 || !github || github.state === "not-set-up") {
       const info = this.peerStatusInfo();
       // Nothing is syncing: say so, and say how to start.
       if (info.state === "local-only" && github)
@@ -191,7 +215,89 @@ class GridTaskTracker {
       "That sync link was not used",
       [
         "It looks incomplete or damaged. Copy the full link again from your other device (Advanced → Sync with GitHub → Copy link) and open it in a new tab.",
+        "Links from the earlier sync format (v1) cannot be used; see Moving from the earlier sync format in the README.",
         "Or use Restore from a recovery record in Advanced → Sync with GitHub.",
+      ],
+      { problem: true },
+    );
+  }
+
+  /** The earlier sync format's saved connection, or null. Holds a secret and a token: never log it. */
+  legacySyncSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ettGithubSync"));
+      return typeof saved?.repo === "string" && typeof saved?.secret === "string"
+        ? saved
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The old (v1) recovery records: repo, folder and secret, never the token. The v1 restore reads only
+   * `folder`, so a device part-way through the old move from the repository root into a project
+   * folder (which still reads its old folder, with files that may not be merged yet) gets one
+   * record for each folder.
+   */
+  legacyRecoveryRecords(now = new Date()) {
+    const saved = this.legacySyncSettings();
+    if (!saved) return [];
+    const current = saved.project ? `${saved.project}/devices` : "devices";
+    // Older saves used legacy: true for the repository-root folder.
+    const old = saved.legacyDir || (saved.legacy === true ? "devices" : "");
+    const folders = old && old !== current ? [current, old] : [current];
+    return folders.map((folder) => ({
+      schema: "local-first-recovery/1",
+      app: APP_ID,
+      appUrl: `${location.origin}${location.pathname}`,
+      repo: saved.repo,
+      folder,
+      secret: saved.secret,
+      format: {
+        version: 1,
+        kdf: "PBKDF2-SHA256",
+        iterations: 200000,
+        saltLabel: "squirrel-tracks-github-sync-v1",
+        cipher: "AES-GCM",
+      },
+      createdAt: now.toISOString(),
+    }));
+  }
+
+  downloadLegacyRecoveryRecord() {
+    const records = this.legacyRecoveryRecords();
+    if (!records.length) return;
+    const day = TimeCalculations.localDate(new Date());
+    records.forEach((record, index) =>
+      this.download(
+        new Blob([JSON.stringify(record, null, 2)], { type: "application/json" }),
+        `squirrel-tracks-old-sync-recovery-${day}${records.length > 1 ? `-${index + 1}-of-${records.length}` : ""}.json`,
+      ),
+    );
+    // Only that the download was started: the browser may block or cancel it.
+    this.legacyRecordDownloadStarted = true;
+  }
+
+  removeLegacySyncSettings() {
+    const warning = this.legacyRecordDownloadStarted
+      ? "Remove the old sync settings from this device? Check first that the downloaded recovery record file(s) are saved somewhere safe: the browser may have blocked or cancelled the download, and the old secret cannot be read back after this. Your data and the new sync are not changed."
+      : "Remove the old sync settings from this device WITHOUT downloading the old recovery record? The old secret is deleted here and cannot be read back, so the old files could no longer be decrypted from this browser. Your data and the new sync are not changed.";
+    if (!confirm(warning)) return;
+    for (const key of LEGACY_SYNC_KEYS) localStorage.removeItem(key);
+    this.legacyRecordDownloadStarted = false;
+    this.renderGithubDialog();
+  }
+
+  /** Settings left by the earlier sync format (v1) are not read: say what to do. */
+  noticeLegacySync() {
+    if (!localStorage.getItem("ettGithubSync") || this.github?.settings) return;
+    this.showRemoteNotice(
+      "Sync needs to be set up again",
+      [
+        "This version syncs in a new format and cannot read the earlier sync settings. Your data on this device is intact.",
+        "To keep syncing: use Advanced → Back up here (this version still has this device's data), then start a fresh sync in a NEW, EMPTY repository (Advanced → Sync with GitHub), then import the backup. A repository that holds the earlier files is refused.",
+        "The old files and settings are left untouched. Once you have moved, remove the old settings in Advanced → Sync with GitHub, and revoke the old access token on GitHub unless you enter it again for the new sync.",
       ],
       { problem: true },
     );
@@ -208,6 +314,17 @@ class GridTaskTracker {
     this.changingToken = false;
     document.getElementById("githubModal").classList.add("hidden");
     document.getElementById("githubToken").value = "";
+    // A restore that was dismissed must not redirect a later Connect.
+    this.clearPendingRecord();
+  }
+
+  clearPendingRecord() {
+    const paste = document.getElementById("recoveryPaste");
+    const file = document.getElementById("recoveryFile");
+    const error = document.getElementById("recoveryRestoreError");
+    if (paste) paste.value = "";
+    if (file) file.value = "";
+    if (error) error.hidden = true;
   }
 
   renderGithubDialog() {
@@ -216,17 +333,13 @@ class GridTaskTracker {
     const settings = this.github.settings;
     const connected = Boolean(settings?.token) && !this.changingToken;
     document.getElementById("githubSetup").hidden = connected;
+    // Restoring from a record is for a device that is not set up, or whose key is wrong.
+    document.getElementById("githubRestore").hidden =
+      connected && !WRONG_KEY_CODES.includes(this.github.status().code);
     document.getElementById("githubConnected").hidden = !connected;
     document.getElementById("githubPublicWarning").hidden = !this.githubPublic;
     document.getElementById("githubJoinNote").hidden = !(settings && !settings.token);
     document.getElementById("githubTokenNote").hidden = !this.changingToken;
-    document.getElementById("githubMigrateNote").hidden = !(
-      this.changingToken &&
-      settings?.token &&
-      !settings.project
-    );
-    document.getElementById("githubLegacyNote").hidden = !settings?.legacyDir;
-    document.getElementById("githubLegacyDir").textContent = settings?.legacyDir || "";
     if (!connected) {
       const repoInput = document.getElementById("githubRepo");
       if (settings && !repoInput.value) repoInput.value = settings.repo;
@@ -241,29 +354,35 @@ class GridTaskTracker {
     document.getElementById("githubLastSync").textContent = this.github.lastSuccess
       ? `Last pulled ${when(this.github.lastPull)}; last published ${when(this.github.lastPush)}; last edit here ${when(this.github.lastLocalChange)}.${checked}`
       : `Not synced yet.${checked}`;
-    const state = this.github.status().state;
-    const ownProblem = state === "own-file-unreadable" || state === "needs-update";
+    const status = this.github.status();
+    const ownProblem =
+      status.state === "own-file-unreadable" || status.state === "needs-app-update";
     document.getElementById("githubOwnProblem").hidden = !ownProblem;
     document.getElementById("githubReplaceBtn").hidden =
-      state !== "own-file-unreadable" || this.github.status().canReplace === false;
+      status.state !== "own-file-unreadable" || status.canReplace === false;
     document.getElementById("githubOwnProblemText").textContent = ownProblem
-      ? this.github.status().message
+      ? status.message
       : "";
+    // Offered only once the new sync works, so the old settings are never the last copy of a working setup.
+    document.getElementById("legacySection").hidden = !(
+      status.state === "ok" && this.legacySyncSettings()
+    );
     this.renderRecoverySection();
     document.getElementById("githubLink").value =
-      this.github.link(`${location.origin}${location.pathname}`) || "";
+      this.github.syncLink(`${location.origin}${location.pathname}`) || "";
   }
 
   // ── Recovery record ─────────────────────────────────────────────────────────
 
   recoveryRecord() {
-    return Recovery.build(this.github.settings, {
+    return LocalFirstRepoSync.buildRecoveryRecord(this.github.settings, {
+      appId: APP_ID,
       appUrl: `${location.origin}${location.pathname}`,
     });
   }
 
   renderRecoverySection() {
-    const status = Recovery.status(localStorage);
+    const status = this.recoveryReminder.status();
     document.getElementById("recoveryStatus").textContent = status.verifiedAt
       ? `Confirmed saved on ${new Date(status.verifiedAt).toLocaleDateString()}.`
       : "Not saved yet: without it, losing every device means losing your data.";
@@ -275,14 +394,18 @@ class GridTaskTracker {
   downloadRecoveryRecord() {
     const record = this.recoveryRecord();
     this.download(
-      new Blob([Recovery.toJSON(record)], { type: "application/json" }),
+      new Blob([LocalFirstRepoSync.recoveryRecordToJSON(record)], {
+        type: "application/json",
+      }),
       `squirrel-tracks-recovery-${TimeCalculations.localDate(new Date())}.json`,
     );
   }
 
   async copyRecoveryText() {
     try {
-      await navigator.clipboard.writeText(Recovery.toText(this.recoveryRecord()));
+      await navigator.clipboard.writeText(
+        LocalFirstRepoSync.recoveryRecordToText(this.recoveryRecord()),
+      );
     } catch {
       alert("Could not copy. Use Download record instead.");
     }
@@ -290,7 +413,7 @@ class GridTaskTracker {
 
   startRecoveryVerify() {
     const { secret } = this.github.settings;
-    this.recoveryPositions = Recovery.challenge(secret, (max) =>
+    this.recoveryPositions = LocalFirstRepoSync.pickChallengePositions(secret, (max) =>
       Math.floor(Math.random() * max),
     );
     document.getElementById("recoveryPrompt").textContent =
@@ -304,7 +427,7 @@ class GridTaskTracker {
     const { secret } = this.github.settings;
     const error = document.getElementById("recoveryError");
     if (
-      !Recovery.checkAnswer(
+      !LocalFirstRepoSync.checkChallengeAnswer(
         secret,
         this.recoveryPositions,
         document.getElementById("recoveryAnswer").value,
@@ -314,32 +437,85 @@ class GridTaskTracker {
       error.hidden = false;
       return;
     }
-    Recovery.markVerified(localStorage);
+    this.recoveryReminder.markVerified();
     document.getElementById("recoveryVerify").hidden = true;
     this.renderRecoverySection();
   }
 
   snoozeRecovery() {
-    Recovery.snooze(localStorage);
+    this.recoveryReminder.snooze();
     this.closeGithubDialog();
   }
 
+  /** A record chosen or pasted in the restore section, not yet used. */
+  hasPendingRecord() {
+    return Boolean(
+      document.getElementById("recoveryFile")?.files?.[0] ||
+      document.getElementById("recoveryPaste")?.value.trim(),
+    );
+  }
+
+  isLegacyRecoveryRecord(text) {
+    try {
+      return JSON.parse(text)?.schema === "local-first-recovery/1";
+    } catch {
+      return /^\s*Repository:/m.test(text) && !/^\s*Format:\s*2\b/m.test(text);
+    }
+  }
+
+  /**
+   * Restore from a record. The package refuses to replace a connection that is already set up
+   * (record-replaces-connection); that is asked about here. On a device whose key is wrong the
+   * restore is what the status advises, so the user is asked once and it replaces straight away.
+   */
+  joinFromRecordConfirmed(record) {
+    if (WRONG_KEY_CODES.includes(this.github.status().code)) {
+      if (
+        !confirm(
+          "This device's key does not match the repository. Replace this device's connection with the one in the record? Its data is kept.",
+        )
+      )
+        throw new Error("Restoring was cancelled.");
+      return this.github.joinFromRecord(record, { replaceConnection: true });
+    }
+    try {
+      return this.github.joinFromRecord(record);
+    } catch (problem) {
+      if (problem?.code !== "record-replaces-connection") throw problem;
+      if (
+        !confirm(
+          `${problem.message}\n\nReplace this device's connection with the record's?`,
+        )
+      )
+        throw problem;
+      return this.github.joinFromRecord(record, { replaceConnection: true });
+    }
+  }
+
+  /** Use the chosen or pasted recovery record. True when it was used. */
   async restoreFromRecord() {
     const error = document.getElementById("recoveryRestoreError");
     error.hidden = true;
+    let used = false;
     try {
       const file = document.getElementById("recoveryFile").files?.[0];
       const text = file
         ? await file.text()
         : document.getElementById("recoveryPaste").value;
-      this.github.joinFromRecord(Recovery.parse(text));
-      document.getElementById("recoveryPaste").value = "";
+      if (this.isLegacyRecoveryRecord(text))
+        throw new Error(
+          "That recovery record is from the earlier sync format (v1), which this version cannot read. Restore it in the earlier version of the app, take a backup there, then start a new sync here and import the backup. See the README section Reading the old files later if you only have this record.",
+        );
+      this.joinFromRecordConfirmed(LocalFirstRepoSync.parseRecoveryRecord(text));
+      this.clearPendingRecord();
       document.getElementById("githubRepo").value = this.github.settings.repo;
+      used = true;
     } catch (problem) {
       error.textContent = problem.message;
       error.hidden = false;
     }
     this.renderGithubDialog();
+    return used;
   }
 
   async replaceOwnGithubFile() {
@@ -359,6 +535,9 @@ class GridTaskTracker {
     error.hidden = true;
     button.disabled = true;
     try {
+      // A record that was chosen but not yet used would be ignored, and connecting without its key
+      // is refused when the repository already holds data. Use it first.
+      if (this.hasPendingRecord() && !(await this.restoreFromRecord())) return;
       const result = await this.github.connect({
         repo: document.getElementById("githubRepo").value,
         token: token.value,
@@ -779,6 +958,8 @@ class GridTaskTracker {
       document.getElementById(id).addEventListener("click", handler);
     onClick("githubChangeTokenBtn", () => this.changeGithubToken());
     onClick("githubReplaceBtn", () => this.replaceOwnGithubFile());
+    onClick("legacyDownloadBtn", () => this.downloadLegacyRecoveryRecord());
+    onClick("legacyRemoveBtn", () => this.removeLegacySyncSettings());
     onClick("recoveryDownloadBtn", () => this.downloadRecoveryRecord());
     onClick("recoveryCopyBtn", () => this.copyRecoveryText());
     onClick("recoveryStartVerifyBtn", () => this.startRecoveryVerify());
@@ -1714,7 +1895,8 @@ class GridTaskTracker {
     this.download(
       new Blob(
         [
-          Recovery.wrapBackup(this.store.encodeState(), {
+          LocalFirstRepoSync.wrapBackup(this.store.encodeState(), {
+            app: APP_ID,
             version: globalThis.APP_VERSION?.commit || "",
           }),
         ],
@@ -1732,7 +1914,10 @@ class GridTaskTracker {
       const rows = JSON.parse(new TextDecoder().decode(bytes));
       summary = `Imported ${this.store.importSupabaseExport(rows)} days.`;
     } else {
-      const { meta, state } = Recovery.unwrapBackup(bytes);
+      // Exports made before the sync package start with ETTBACKUP1.
+      const { meta, state } = LocalFirstRepoSync.unwrapBackup(bytes, {
+        headers: [OLD_BACKUP_HEADER, LocalFirstRepoSync.BACKUP_HEADER],
+      });
       this.store.applyState(state);
       summary = meta?.createdAt
         ? `Backup from ${new Date(meta.createdAt).toLocaleString()} merged.`
@@ -1782,7 +1967,8 @@ window.addEventListener?.("app-store-ready", (event) => {
   );
   // Arrived from a sync link: ask for this device's token straight away.
   if (event.detail.linkProblem) window.tracker.showSyncLinkProblem();
+  else window.tracker.noticeLegacySync();
   if (window.tracker.github?.needsToken()) window.tracker.openGithubDialog();
-  else if (window.tracker.github?.isConfigured() && Recovery.due(localStorage))
+  else if (window.tracker.github?.isConfigured() && window.tracker.recoveryReminder.due())
     window.tracker.openGithubDialog();
 });

@@ -2,6 +2,9 @@
   "name": "squirrel-tracks",
   "private": true,
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "lint": "eslint web-frontend/js",
     "format": "prettier --write web-frontend",
@@ -11,7 +14,7 @@
     "start": "web-frontend/start-server.sh",
     "signaling": "y-webrtc-signaling",
     "check:signaling": "scripts/check-signaling.sh",
-    "devices": "node scripts/devices.cjs"
+    "devices": "local-first-repo-sync --app squirrel-tracks"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
@@ -22,5 +25,8 @@
     "y-indexeddb": "^9.0.12",
     "y-webrtc": "^10.3.0",
     "yjs": "^13.6.33"
+  },
+  "dependencies": {
+    "local-first-repo-sync": "github:mattscilipoti/local-first-repo-sync#6d0d4cc"
   }
 }

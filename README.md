@@ -117,6 +117,12 @@ of your data as small files in a **private GitHub repository of yours** and merg
 They do not need to be open at the same time, there is no server to run, and GitHub only ever sees
 scrambled data.
 
+> **Experimental.** The sync and recovery code is the separate package
+> [local-first-repo-sync](https://github.com/mattscilipoti/local-first-repo-sync), pinned to one commit. It
+> **has not been independently security-reviewed**: do not rely on it for sensitive data yet. The package's
+> README and `SPEC.md` hold the file format, the encryption and the recovery details; this section covers
+> only what the app shows.
+
 One-time setup, about three minutes:
 
 1. On github.com, create a new **private** repository (for example `squirrel-tracks-data`) and tick
@@ -141,10 +147,10 @@ How it behaves:
   about once a minute. So it is not instant, but devices that are never open together still sync.
 - **Merging.** Edits from different devices are combined: bubbles from both are kept, and for a rename
   or a memo the later edit wins. Edits made offline are published when the connection returns.
-- **Each device owns one file** (`<project>/devices/<id>.bin`; `devices/<id>.bin` for older setups), so devices never overwrite each other. Every sync
+- **Each device owns one file** (`squirrel-tracks/devices/<id>.bin`), so devices never overwrite each other. Every sync
   is a commit in the repository.
 - **Encryption.** Files are AES-GCM encrypted in the browser with a key derived from the secret in the
-  link. Whoever can read the repository cannot read your data without that key. File sizes and
+  link (the package's format v2; Squirrel Tracks' earlier v1 files are not read, see below). Whoever can read the repository cannot read your data without that key. File sizes and
   timestamps are visible.
 - **The token** stays in that browser's localStorage. It can only touch the one repository you chose.
   If it expires or is revoked, the footer says so; make a new one and enter it in the dialog.
@@ -187,35 +193,70 @@ browser's old file stays there until you remove it (see below).
 
 #### Cleaning up device files
 
-Each browser that syncs leaves one file, `<project>/devices/<id>.bin` (for example `squirrel-tracks/devices/`), in the repository. The app always uses `squirrel-tracks` as `<project>`, so one data repository can serve several apps; the folder travels in the sync link and the recovery record. Setups made before project folders existed used `devices/` at the repository root. The command-line tool follows the link or record, uses `squirrel-tracks` when it has neither, and `--project <folder>` overrides it (`--project ""` is the repository root).
-
-**Moving an older setup into the project folder:** on a device that still syncs from the repository root, open Advanced → Sync with GitHub → Change access token and connect again. The key stays the same, the device merges the old `devices/` files and publishes everything under `<project>/devices/`, and it keeps reading the old folder (never writing to it) so devices you have not moved yet are not lost. Move every device, check that they agree, then delete the old files from the repository root, for example `npm run devices -- delete owner/name 0123456789abcdef.bin --project "" --force` (`list --project ""` shows them). When the old folder is gone, devices stop looking for it. Files from browsers you
-no longer use, or written under a different key, can be listed and removed from the command line:
+Each browser that syncs leaves one file, `squirrel-tracks/devices/<id>.bin`, in the repository. Files from
+browsers you no longer use, or written under a different key, can be listed and removed with the package's
+command-line tool. `npm run devices` runs it for this app (`--app squirrel-tracks`):
 
 ```bash
 export GITHUB_TOKEN=github_pat_...          # token with Contents read/write on the repository
-export ETT_SYNC_LINK='https://…/#github=you/nut-ledger&secret=…'   # optional: the app's sync link
+export REPO_SYNC_LINK='https://…/#repo=you/nut-ledger&project=squirrel-tracks&secret=…'   # optional: the app's sync link
 
 npm run devices -- list you/nut-ledger
 npm run devices -- delete you/nut-ledger --unreadable        # remove files that cannot be decrypted
 npm run devices -- delete you/nut-ledger 0123456789abcdef.bin --force   # remove a readable one
 ```
 
-- The token is read from the environment, never from an argument, so it stays out of your shell history.
-- With `ETT_SYNC_LINK` (Advanced → Sync with GitHub → Copy link) the tool can tell which files are
-  readable; it also supplies the repository name. Without it, `list` still works but nothing can be
-  identified as unreadable.
-- Unreadable files hold nothing anyone can recover, so removing them is safe. A **readable** file belongs
-  to a device whose latest data other devices may not have merged yet, so deleting it needs `--force`;
-  make sure every device has synced first.
-- `--dry-run` shows what would be deleted; `--yes` skips the typed confirmation.
+The token is read from the environment, never from an argument. With `REPO_SYNC_LINK` (Advanced → Sync with
+GitHub → Copy link) the tool can tell which files are readable. Unreadable files hold nothing anyone can
+recover; deleting a readable one needs `--force`. See the package README for every option (`--dry-run`,
+`--yes`, `--project`).
+
+#### Moving from the earlier sync format (v1)
+
+The earlier app version wrote format v1 files (`squirrel-tracks/devices/` or `devices/`, links starting
+`#github=`). The current one writes format v2 and cannot read them, and there is no automatic migration.
+Until you have moved, if the old app says a file is "wrong key", "newer" or "damaged", do not delete or replace it: that
+report was caused by a download bug (GitHub's contents API converts some small files), which the new package
+avoids by downloading by blob hash. GitHub stores the files correctly.
+
+Move your data through a backup:
+
+1. On the **old** app, first let every device sync (open it, wait for **Synced with GitHub**). A backup holds
+   only what that browser has merged, so a device with offline edits, or data that only sits in an old
+   file, is missing from the others' backups. Then do Advanced → **Back up** on **every device that may
+   hold changes the others lack**, and check each file opens (Import it into a dev copy). Importing
+   several backups is safe: Import merges. Keep the old repository and its files until you have checked
+   the new data against every device.
+2. Open the **new** app and start a **fresh** sync in a **new, empty private repository**. The app has no
+   project-folder choice, and a repository that already holds the old `devices/` files in
+   `squirrel-tracks/` is refused. Do not reuse the old repository.
+3. **Import** the backups (all of them, if you made more than one), then open the new sync link on your other device and confirm both show the same data.
+4. Keep the old v1 files and the old app's settings until you are sure; delete them last. Once both
+   devices match, each browser shows **Old sync settings on this device** in the Sync with GitHub dialog
+   (only while the new sync is working). **Download old recovery record** saves the old secret (one file per folder if the device was part-way through the old folder move; never the
+   token) so the old files can still be read later; **Remove old sync settings** then deletes the old
+   token, secret and reminder state from that browser. Revoke the old token on GitHub afterwards, unless
+   you entered it again for the new sync.
+
+The old v1 files are kept until you delete them by name with `--force`: the command-line tool recognises
+format v1 and `delete --unreadable` leaves them alone.
+
+#### Reading the old files later
+
+The old recovery record holds the v1 secret, and nothing in the current app or the package can read v1 files.
+Reading them needs the **earlier version of this app's code** (the commit before this change) and the files'
+**original bytes**: clone the repository with `git`, because the GitHub contents API used by the earlier app
+converts some small encrypted files (see below) and they then fail to decrypt even with the right key. There
+is no ready-made tool for this yet. The reliable route is the backup you take in step 1: it holds all your
+data in a format the current app imports, so keep that backup with the old record.
 
 ### Recovery record and restoring
 
 The synced files can only be read with the encryption secret. After you connect, the Sync with GitHub
 dialog asks you to **Download record** (or **Copy as text**) and keep it in a password manager, then
 **confirm** by typing a few characters of the secret from your saved copy. The app reminds you again every
-90 days until confirmed, and you can snooze the reminder for a week.
+90 days until confirmed, and you can snooze the reminder for a week. The record format and its checks are
+defined in the package's `SPEC.md` (§8).
 
 - **Lost every device?** Make a new access token, open the app, and under **Restore from a recovery
   record** in the Sync with GitHub dialog choose the saved file (or paste it), then enter the token.
@@ -232,7 +273,8 @@ npm run devices -- recover you/nut-ledger --record recovery.json --out older.ett
 Then **Advanced → Import** the file. It reads, merges and writes a backup; it never changes the
 repository. `--at` takes a date or a commit.
 
-- Backups (`.ettbackup`) now record when and by which version they were made. Older backups still import, but an older build of the app cannot import the new format: update the app before importing a new backup there.
+- Backups (`.ettbackup`) record when and by which version they were made. Exports from before the sync
+  package (`ETTBACKUP1`) still import.
 
 #### Live pairing (advanced, optional, currently switched off)
 

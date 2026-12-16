@@ -20,38 +20,38 @@
           GitHub repository of yours. GitHub only ever sees scrambled data. Your devices
           sync even if they are never open at the same time.
         </p>
+        <p class="help-text">
+          Experimental: the sync and recovery code (local-first-repo-sync) has not been
+          independently security-reviewed. Do not rely on it for sensitive data yet.
+        </p>
         <p id="githubJoinNote" class="help-text" hidden>
           You opened a sync link. Enter an access token for this device to finish; the
           repository and encryption key came with the link.
         </p>
+        <details id="githubRestore">
+          <summary>Restore from a recovery record</summary>
+          <p class="help-text">
+            Choose the record you saved earlier (or paste it), then enter a new access
+            token below and press Connect. Use this record applies it right away. On a
+            device whose key is wrong (see the status), it replaces this device's
+            connection after you confirm.
+          </p>
+          <input id="recoveryFile" type="file" accept=".json,application/json" />
+          <textarea
+            id="recoveryPaste"
+            rows="3"
+            aria-label="Paste the recovery record"
+          ></textarea>
+          <p id="recoveryRestoreError" class="setup-error" role="alert" hidden></p>
+          <button id="recoveryRestoreBtn" type="button" class="btn btn-secondary">
+            Use this record
+          </button>
+        </details>
         <div id="githubSetup">
           <p id="githubTokenNote" class="help-text" hidden>
             Enter the new access token. Your data and encryption key stay as they are, so
             this device keeps syncing with the same repository.
           </p>
-          <p id="githubMigrateNote" class="help-text" hidden>
-            This device still syncs in the repository root (devices/). Connecting moves it
-            into the squirrel-tracks folder: the key stays the same, your data is
-            republished there, and the old devices/ files are still read, never changed,
-            until you delete them.
-          </p>
-          <details>
-            <summary>Restore from a recovery record</summary>
-            <p class="help-text">
-              Choose the record you saved earlier (or paste it), then enter a new access
-              token below.
-            </p>
-            <input id="recoveryFile" type="file" accept=".json,application/json" />
-            <textarea
-              id="recoveryPaste"
-              rows="3"
-              aria-label="Paste the recovery record"
-            ></textarea>
-            <p id="recoveryRestoreError" class="setup-error" role="alert" hidden></p>
-            <button id="recoveryRestoreBtn" type="button" class="btn btn-secondary">
-              Use this record
-            </button>
-          </details>
           <details>
             <summary>First-time setup (about 3 minutes)</summary>
             <ol class="help-text">
@@ -109,11 +109,6 @@
           <p>Repository: <strong id="githubRepoName"></strong></p>
           <p id="githubStatus" role="status"></p>
           <p id="githubLastSync" class="help-text"></p>
-          <p id="githubLegacyNote" class="help-text" hidden>
-            Moving to a new folder: this device also reads the old files in
-            <code id="githubLegacyDir"></code> (it never changes them). Once every device
-            has moved and you have deleted those files, this note goes away.
-          </p>
           <p id="githubPublicWarning" class="setup-error" hidden>
             This repository is public. Your data is encrypted, but a private repository is
             strongly recommended.
@@ -135,6 +130,24 @@
               Replace this device's file
             </button>
           </p>
+          <div id="legacySection" hidden>
+            <h3>Old sync settings on this device</h3>
+            <p class="help-text">
+              This device still holds the access token and secret of the earlier sync
+              format (v1). They are no longer used. Download the old recovery record first
+              if you may want to read the old files later (the record holds the old
+              secret, never the token), then remove them. Afterwards, revoke the old token
+              on GitHub unless you entered it again for the new sync.
+            </p>
+            <div class="modal-buttons">
+              <button id="legacyDownloadBtn" type="button" class="btn btn-secondary">
+                Download old recovery record
+              </button>
+              <button id="legacyRemoveBtn" type="button" class="btn btn-danger">
+                Remove old sync settings
+              </button>
+            </div>
+          </div>
           <div id="recoverySection">
             <h3>Recovery record</h3>
             <p id="recoveryStatus" class="help-text" role="status"></p>
@@ -664,8 +677,6 @@
     <script src="js/time-calculations.js"></script>
     <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
-    <script src="js/github-sync.js"></script>
-    <script src="js/recovery.js"></script>
     <script src="js/app-grid.js"></script>
     <script>
       // Startup problems must be visible: without this the page would just sit there.
@@ -709,9 +720,11 @@
 
       // Open the local database, then tell app-grid.js to start.
       try {
-        const { Y, IndexeddbPersistence, WebrtcProvider, qrcode } =
+        const { Y, IndexeddbPersistence, WebrtcProvider, qrcode, repoSync } =
           await import("./vendor/yjs.js");
         window.qrcode = qrcode;
+        // Sync and recovery functions for app-grid.js (a classic script).
+        window.LocalFirstRepoSync = repoSync;
         const doc = new Y.Doc();
         const persistence = new IndexeddbPersistence("squirrel-tracks", doc);
         await persistence.whenSynced;
@@ -721,19 +734,29 @@
         if (store.isEmpty()) store.importLegacyStorage(localStorage);
         // Ask the browser not to evict our data under storage pressure.
         navigator.storage?.persist?.();
-        // Join from a link (#pair=... or #github=...), then resume anything saved.
+        // Join from a link (#pair=... or #repo=...), then resume anything saved.
         const sync = LIVE_PAIRING_ENABLED
           ? new PeerSync({ WebrtcProvider, doc, storage: localStorage })
           : null;
         if (!LIVE_PAIRING_ENABLED) document.getElementById("pairBtn").hidden = true;
-        const github = new GitHubSync({ Y, doc, storage: localStorage });
+        const github = new repoSync.RepoSync({
+          ...repoSync.browserHooks(),
+          appId: "squirrel-tracks",
+          Y,
+          doc,
+          storage: localStorage,
+        });
         const joinedPeers = Boolean(sync?.joinFromHash(location.hash));
-        const joinedGithub = !joinedPeers && github.joinFromHash(location.hash);
-        if (joinedPeers || joinedGithub)
-          history.replaceState(null, "", location.pathname + location.search);
-        // A link was opened but could not be used (cut off or damaged): tell the user.
+        const joinedGithub = !joinedPeers && github.joinFromLink(location.hash);
+        // A link was opened but could not be used (cut off, damaged, or the earlier #github=
+        // format): tell the user.
         const linkProblem =
-          !joinedPeers && !joinedGithub && /(^#|&)(github|pair)=/.test(location.hash);
+          !joinedPeers &&
+          !joinedGithub &&
+          /(^#|&)(repo|github|pair|project|secret)=/.test(location.hash);
+        // Either way the fragment holds a secret: do not leave it in the address bar.
+        if (joinedPeers || joinedGithub || linkProblem)
+          history.replaceState(null, "", location.pathname + location.search);
         if (sync && !joinedPeers) sync.start();
         github.start();
         window.dispatchEvent(
@@ -744,9 +767,9 @@
         // A link pasted into a tab that is already open changes only the hash, so the page
         // does not reload: handle it here too.
         window.addEventListener("hashchange", () => {
-          if (!/(^#|&)(github|pair)=/.test(location.hash)) return;
+          if (!/(^#|&)(repo|github|pair|project|secret)=/.test(location.hash)) return;
           const joined =
-            sync?.joinFromHash(location.hash) || github.joinFromHash(location.hash);
+            sync?.joinFromHash(location.hash) || github.joinFromLink(location.hash);
           history.replaceState(null, "", location.pathname + location.search);
           if (joined) github.start();
           window.tracker?.handleSyncLink({ problem: !joined });

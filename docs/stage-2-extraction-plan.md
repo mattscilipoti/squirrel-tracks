@@ -1,3 +1,5 @@
+> **Superseded** by the package's own `docs/extraction-plan.md` (owner, 2026-12-15). The swap is done in this repo; keep this file only for facts about the old code.
+
 # Stage 2: extract the sync core into `local-first-repo-sync`
 
 Written for: the Claude session (or person) working in

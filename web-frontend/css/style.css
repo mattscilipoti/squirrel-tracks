@@ -310,7 +310,8 @@ header .subtitle {
 .sync-status[data-state="sign-in"],
 .sync-status[data-state="paused"],
 .sync-status[data-state="needs-token"],
-.sync-status[data-state="needs-update"],
+.sync-status[data-state="needs-app-update"],
+.sync-status[data-state="rollback"],
 .sync-status[data-state="own-file-unreadable"],
 .sync-status[data-state="error"] {
   color: #c2410c;

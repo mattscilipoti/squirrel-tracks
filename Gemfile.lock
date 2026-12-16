@@ -11,4 +11,4 @@ DEPENDENCIES
   webrick (~> 1.9)
 
 BUNDLED WITH
-   2.5.22
+   4.0.20

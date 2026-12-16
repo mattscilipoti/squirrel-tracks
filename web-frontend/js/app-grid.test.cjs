@@ -14,6 +14,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const Y = require("yjs");
+const LocalFirstRepoSync = require("local-first-repo-sync"); // Node >= 22.12 can require() it
 
 let idCounter = 0;
 
@@ -83,6 +84,8 @@ function fixture(date = "2026-10-14", options = {}) {
     Date: FixedDate,
     TextDecoder,
     TextEncoder,
+    Blob,
+    LocalFirstRepoSync,
     window: { setTimeout() {} },
     confirm: options.confirm || (() => true),
     alert: (message) => alerts.push(message),
@@ -94,13 +97,13 @@ function fixture(date = "2026-10-14", options = {}) {
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
     },
   });
   for (const file of [
     "time-calculations.js",
     "remote-changes.js",
     "store.js",
-    "recovery.js",
     "app-grid.js",
   ]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context);
@@ -491,7 +494,7 @@ test("a backup carries its date and still restores without any sync secret", asy
   const other = peer();
   const id = other.createTask("Email");
   other.setCell("2026-10-15", id, 2, true);
-  const Recovery = require("./recovery.js");
+  const Recovery = LocalFirstRepoSync;
   const wrapped = Recovery.wrapBackup(other.encodeState(), {
     now: new Date("2026-11-25T10:00:00Z"),
   });
@@ -874,12 +877,15 @@ test("the pairing dialog lists sync details", () => {
 
 function fakeGithub(overrides = {}) {
   return {
-    state: "off",
+    state: "not-set-up",
     message: "",
     settings: null,
     lastSuccess: null,
     calls: [],
     onChange() {},
+    isConfigured() {
+      return false;
+    },
     status() {
       return { state: this.state, message: this.message };
     },
@@ -910,7 +916,7 @@ test("footer status puts GitHub problems first, then live peers, then GitHub's s
   github.message = "Enter your GitHub access token to start syncing.";
   assert.equal(show()[0], "needs-token");
 
-  for (const state of ["own-file-unreadable", "needs-update"]) {
+  for (const state of ["own-file-unreadable", "needs-app-update", "rollback"]) {
     github.state = state;
     github.message = "Needs attention.";
     assert.equal(show()[0], state, "a problem, not a green check");
@@ -1036,41 +1042,387 @@ test("Change access token reopens the token form, and a successful connect close
   assert.deepEqual(tracker.github.calls[0][1].repo, "me/data");
 });
 
-test("the GitHub dialog explains moving into a project folder, and while it is under way", () => {
+test("an export made before the sync package (ETTBACKUP1) still imports", async () => {
+  const { tracker, peer } = fixture("2026-10-15");
+  const other = peer();
+  const id = other.createTask("Email");
+  other.setCell("2026-10-15", id, 2, true);
+  const header = new TextEncoder().encode(
+    `ETTBACKUP1\n${JSON.stringify({ app: "squirrel-tracks", createdAt: "2026-10-01T10:00:00.000Z", appVersion: "" })}\n`,
+  );
+  const state = other.encodeState();
+  const old = new Uint8Array(header.length + state.length);
+  old.set(header, 0);
+  old.set(state, header.length);
+  const file = { arrayBuffer: async () => old.buffer.slice(0) };
+  assert.match(await tracker.importFile(file), /^Backup from .* merged\.$/);
+  assert.deepEqual(tracker.tasks, ["Email"]);
+});
+
+test("the recovery record is the package's, for this app, and the reminder is stored under the app's key", () => {
+  const { context, tracker, storage } = fixture("2026-10-15");
+  tracker.github = fakeGithub({
+    settings: { repo: "me/data", project: "squirrel-tracks", secret: "A".repeat(22) },
+  });
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  const record = tracker.recoveryRecord();
+  assert.equal(record.app, "squirrel-tracks");
+  assert.equal(record.appUrl, "https://example.test/app/");
+  assert.equal(record.schema, "local-first-recovery/2");
+  assert.equal(record.secret, "A".repeat(22));
+  assert.equal(tracker.recoveryReminder.due(), true);
+  tracker.recoveryReminder.markVerified();
+  assert.equal(tracker.recoveryReminder.due(), false);
+  assert.ok(storage.has("squirrel-tracks:recovery-reminder"));
+});
+
+test("Connect uses a recovery record that was chosen but not yet applied", async () => {
   const { tracker, elements } = fixture("2026-10-15");
-  tracker.github = fakeGithub({ lastAttempt: null });
+  const github = fakeGithub();
+  const used = [];
+  github.joinFromRecord = (record) => {
+    used.push(record.app);
+    github.settings = { repo: record.repo };
+  };
+  tracker.github = github;
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/data", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  Object.assign(elements, {
+    recoveryFile: { files: [] },
+    recoveryPaste: { value: LocalFirstRepoSync.recoveryRecordToJSON(record) },
+    recoveryRestoreError: { hidden: true },
+    githubRepo: { value: "me/data" },
+    githubToken: { value: "github_pat_secret" },
+    githubError: { hidden: true },
+    githubSaveBtn: { disabled: false },
+  });
+  tracker.renderGithubDialog = () => {};
+  await tracker.connectGithub();
+  assert.deepEqual(used, ["squirrel-tracks"], "the record was used before connecting");
+  assert.deepEqual(
+    github.calls.map((call) => call[0]),
+    ["connect"],
+  );
+
+  // A record that cannot be used stops the connection and says why.
+  github.calls.length = 0;
+  elements.recoveryPaste.value = "not a record";
+  await tracker.connectGithub();
+  assert.deepEqual(github.calls, []);
+  assert.equal(elements.recoveryRestoreError.hidden, false);
+});
+
+function restoreElements(elements, record) {
+  Object.assign(elements, {
+    recoveryFile: { files: [], value: "x" },
+    recoveryPaste: { value: record },
+    recoveryRestoreError: { hidden: true },
+    githubRepo: { value: "me/data" },
+    githubToken: { value: "github_pat_secret" },
+    githubError: { hidden: true },
+    githubSaveBtn: { disabled: false },
+    githubModal: { classList: { add() {} } },
+  });
+}
+
+test("a recovery record from the earlier sync format is explained, not applied", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  tracker.github = fakeGithub();
+  tracker.github.joinFromRecord = () => assert.fail("must not be used");
+  tracker.renderGithubDialog = () => {};
+  restoreElements(
+    elements,
+    JSON.stringify({ schema: "local-first-recovery/1", repo: "me/data" }),
+  );
+  assert.equal(await tracker.restoreFromRecord(), false);
+  assert.match(
+    elements.recoveryRestoreError.textContent,
+    /earlier sync format \(v1\).*earlier version/,
+  );
+});
+
+test("closing the dialog drops a chosen recovery record", () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  restoreElements(elements, "some record");
+  tracker.closeGithubDialog();
+  assert.equal(elements.recoveryPaste.value, "");
+  assert.equal(elements.recoveryFile.value, "");
+});
+
+test("a rejected token after a restore keeps the restored key, so a corrected token can retry", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub({ failWith: "GitHub rejected the access token" });
+  let restored = 0;
+  github.isConfigured = () => false;
+  github.joinFromRecord = () => {
+    restored++;
+    github.settings = { repo: "me/other" };
+  };
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
+  await tracker.connectGithub();
+  assert.equal(elements.githubError.hidden, false);
+  assert.equal(restored, 1);
+  assert.ok(github.settings, "the restored key is still there for the retry");
+  // The retry has no record left to apply; connect() alone succeeds with the saved key.
+  github.failWith = null;
+  elements.recoveryPaste.value = "";
+  await tracker.connectGithub();
+  assert.equal(restored, 1);
+  assert.deepEqual(
+    github.calls.map((call) => call[0]),
+    ["connect", "connect"],
+  );
+});
+
+test("settings from the earlier sync format get a notice, not silence", () => {
+  const { tracker, storage, notices } = fixture("2026-10-15");
+  tracker.github = fakeGithub();
+  tracker.noticeLegacySync();
+  assert.equal(notices.length, 0, "nothing to say without old settings");
+  storage.set("ettGithubSync", "{}");
+  tracker.noticeLegacySync();
+  assert.equal(notices[0].title, "Sync needs to be set up again");
+  tracker.github.settings = { repo: "me/data" };
+  notices.length = 0;
+  tracker.noticeLegacySync();
+  assert.equal(notices.length, 0, "and not once the new sync is set up");
+});
+
+const OLD_SETTINGS = JSON.stringify({
+  repo: "me/data",
+  project: "squirrel-tracks",
+  secret: "S".repeat(30),
+  token: "github_pat_" + "T".repeat(30),
+});
+
+test("the old recovery records keep the old secret and never the token", () => {
+  const { context, tracker, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  assert.deepEqual(tracker.legacyRecoveryRecords(), [], "nothing without old settings");
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  const [record, ...more] = tracker.legacyRecoveryRecords();
+  assert.equal(more.length, 0);
+  assert.equal(record.schema, "local-first-recovery/1");
+  assert.equal(record.repo, "me/data");
+  assert.equal(record.folder, "squirrel-tracks/devices");
+  assert.equal(record.secret, "S".repeat(30));
+  assert.equal(JSON.stringify(record).includes("github_pat_"), false);
+  storage.set(
+    "ettGithubSync",
+    JSON.stringify({ repo: "me/data", secret: "S".repeat(30) }),
+  );
+  assert.equal(tracker.legacyRecoveryRecords()[0].folder, "devices", "root folder");
+});
+
+test("part-way through the old folder move, there is one old record per folder", () => {
+  const { context, tracker, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  storage.set(
+    "ettGithubSync",
+    JSON.stringify({
+      repo: "me/data",
+      project: "squirrel-tracks",
+      secret: "S".repeat(30),
+      legacyDir: "devices",
+    }),
+  );
+  const records = tracker.legacyRecoveryRecords();
+  assert.deepEqual(
+    records.map((record) => record.folder),
+    ["squirrel-tracks/devices", "devices"],
+  );
+  assert.ok(records.every((record) => record.legacyFolder === undefined));
+  const downloads = [];
+  tracker.download = (blob, name) => downloads.push(name);
+  tracker.downloadLegacyRecoveryRecord();
+  assert.match(downloads[0], /-1-of-2\.json$/);
+  assert.match(downloads[1], /-2-of-2\.json$/);
+});
+
+test("removing the old sync settings asks, warns when no record was downloaded, and keeps the new sync", () => {
+  const messages = [];
+  const { tracker, storage } = fixture("2026-10-15", {
+    confirm: (message) => (messages.push(message), messages.length > 1),
+  });
+  tracker.renderGithubDialog = () => {};
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  storage.set("ettGithubDeviceId", "0123456789abcdef");
+  storage.set("ettRecoveryStatus", "{}");
+  storage.set("squirrel-tracks:sync-connection", "{}");
+
+  tracker.removeLegacySyncSettings(); // declined
+  assert.ok(storage.has("ettGithubSync"), "declining keeps everything");
+  assert.match(messages[0], /WITHOUT downloading/);
+
+  tracker.legacyRecordDownloadStarted = true;
+  tracker.removeLegacySyncSettings(); // accepted
+  assert.doesNotMatch(messages[1], /WITHOUT/);
+  assert.match(messages[1], /saved somewhere safe.*blocked or cancelled/);
+  for (const key of ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"])
+    assert.equal(storage.has(key), false, `${key} removed`);
+  assert.ok(storage.has("squirrel-tracks:sync-connection"), "the new sync is untouched");
+});
+
+test("the old settings section shows only while the new sync is ok", () => {
+  const { context, tracker, elements, storage } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
   const flag = () => ({ hidden: true });
   Object.assign(elements, {
     githubModal: { classList: { contains: () => false } },
     githubSetup: flag(),
+    githubRestore: flag(),
     githubConnected: flag(),
     githubPublicWarning: flag(),
     githubJoinNote: flag(),
     githubTokenNote: flag(),
-    githubMigrateNote: flag(),
-    githubLegacyNote: flag(),
-    githubLegacyDir: { textContent: "" },
+    githubOwnProblem: flag(),
+    githubReplaceBtn: flag(),
+    githubOwnProblemText: { textContent: "" },
+    githubRepoName: { textContent: "" },
+    githubStatus: { textContent: "" },
+    githubLastSync: { textContent: "" },
+    githubLink: { value: "" },
     githubRepo: { value: "" },
+    recoveryStatus: { textContent: "", classList: { toggle() {} } },
+    legacySection: flag(),
   });
-
-  // Already syncing from the repository root, token form reopened: offer the move.
-  tracker.github.settings = { repo: "me/data", project: "", token: "t".repeat(30) };
-  tracker.changingToken = true;
+  const github = fakeGithub({
+    settings: { repo: "me/data", token: "t".repeat(30) },
+    syncLink: () => "",
+  });
+  tracker.github = github;
+  github.state = "ok";
   tracker.renderGithubDialog();
-  assert.equal(elements.githubMigrateNote.hidden, false);
-  assert.equal(elements.githubLegacyNote.hidden, true);
+  assert.equal(elements.legacySection.hidden, true, "no old settings");
+  storage.set("ettGithubSync", OLD_SETTINGS);
+  tracker.renderGithubDialog();
+  assert.equal(elements.legacySection.hidden, false);
+  github.state = "error";
+  tracker.renderGithubDialog();
+  assert.equal(
+    elements.legacySection.hidden,
+    true,
+    "not while the new sync has a problem",
+  );
+});
 
-  // Not offered once the device has a project folder, or when it is not changing settings.
-  tracker.github.settings = {
-    repo: "me/data",
-    project: "squirrel-tracks",
-    token: "t".repeat(30),
-    legacyDir: "devices",
+const sampleRecord = () =>
+  LocalFirstRepoSync.recoveryRecordToJSON(
+    LocalFirstRepoSync.buildRecoveryRecord(
+      { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+      { appId: "squirrel-tracks" },
+    ),
+  );
+
+test("restoring over a different connection asks first; declining leaves the connection alone", async () => {
+  const asked = [];
+  const { tracker, elements } = fixture("2026-10-15", {
+    confirm: (message) => (asked.push(message), false),
+  });
+  const joins = [];
+  const github = fakeGithub();
+  github.joinFromRecord = (record, options) => {
+    joins.push(options);
+    if (!options?.replaceConnection)
+      throw Object.assign(
+        new Error("This device already syncs with a different repository."),
+        {
+          code: "record-replaces-connection",
+        },
+      );
   };
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  restoreElements(elements, sampleRecord());
+  assert.equal(await tracker.restoreFromRecord(), false);
+  assert.deepEqual(joins, [undefined], "only the plain attempt was made");
+  assert.match(asked[0], /already syncs with a different repository[\s\S]*Replace/);
+  assert.match(elements.recoveryRestoreError.textContent, /already syncs/);
+  assert.notEqual(elements.recoveryPaste.value, "", "the record stays for another try");
+});
+
+test("confirmed, a restore replaces the connection", async () => {
+  const { tracker, elements } = fixture("2026-10-15", { confirm: () => true });
+  const joins = [];
+  const github = fakeGithub();
+  github.joinFromRecord = (record, options) => {
+    joins.push(options);
+    if (!options?.replaceConnection)
+      throw Object.assign(new Error("different connection"), {
+        code: "record-replaces-connection",
+      });
+    github.settings = { repo: "me/other" };
+  };
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  restoreElements(elements, sampleRecord());
+  assert.equal(await tracker.restoreFromRecord(), true);
+  assert.deepEqual(joins, [undefined, { replaceConnection: true }]);
+});
+
+test("on a wrong-key device the restore replaces straight away, after one confirmation", async () => {
+  for (const code of ["key-mismatch", "this-device-key"]) {
+    const asked = [];
+    const { tracker, elements } = fixture("2026-10-15", {
+      confirm: (message) => (asked.push(message), true),
+    });
+    const joins = [];
+    const github = fakeGithub();
+    github.status = () => ({ state: "error", code, message: "" });
+    github.joinFromRecord = (record, options) => {
+      joins.push(options);
+      github.settings = { repo: "me/other" };
+    };
+    tracker.github = github;
+    tracker.renderGithubDialog = () => {};
+    restoreElements(elements, sampleRecord());
+    assert.equal(await tracker.restoreFromRecord(), true, code);
+    assert.deepEqual(joins, [{ replaceConnection: true }], code);
+    assert.equal(asked.length, 1, code);
+  }
+});
+
+test("the restore section is shown when not set up or when the key is wrong, not otherwise", () => {
+  const { context, tracker, elements } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  const flag = () => ({ hidden: true });
+  Object.assign(elements, {
+    githubModal: { classList: { contains: () => false } },
+    githubSetup: flag(),
+    githubRestore: flag(),
+    githubConnected: flag(),
+    githubPublicWarning: flag(),
+    githubJoinNote: flag(),
+    githubTokenNote: flag(),
+    githubOwnProblem: flag(),
+    githubReplaceBtn: flag(),
+    githubOwnProblemText: { textContent: "" },
+    githubRepoName: { textContent: "" },
+    githubStatus: { textContent: "" },
+    githubLastSync: { textContent: "" },
+    githubLink: { value: "" },
+    githubRepo: { value: "" },
+    recoveryStatus: { textContent: "", classList: { toggle() {} } },
+    legacySection: flag(),
+  });
+  const github = fakeGithub({ settings: { repo: "me/data", token: "t".repeat(30) } });
+  github.syncLink = () => "";
+  tracker.github = github;
+  github.state = "ok";
   tracker.renderGithubDialog();
-  assert.equal(elements.githubMigrateNote.hidden, true);
-  assert.equal(elements.githubLegacyNote.hidden, false, "the move is under way");
-  tracker.github.settings.legacyDir = "";
+  assert.equal(elements.githubRestore.hidden, true, "syncing fine: nothing to restore");
+  github.status = () => ({ state: "error", code: "this-device-key", message: "" });
   tracker.renderGithubDialog();
-  assert.equal(elements.githubLegacyNote.hidden, true, "and gone once finished");
+  assert.equal(elements.githubRestore.hidden, false, "wrong key: restore is offered");
+  github.settings = null;
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubRestore.hidden, false, "not set up");
 });
