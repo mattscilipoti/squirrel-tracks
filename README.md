@@ -215,6 +215,10 @@ recover; deleting a readable one needs `--force`. See the package README for eve
 
 The earlier app version wrote format v1 files (`squirrel-tracks/devices/` or `devices/`, links starting
 `#github=`). The current one writes format v2 and cannot read them, and there is no automatic migration.
+Until you have moved, if the old app says a file is "wrong key", "newer" or "damaged", do not delete or replace it: that
+report was caused by a download bug (GitHub's contents API converts some small files), which the new package
+avoids by downloading by blob hash. GitHub stores the files correctly.
+
 Move your data through a backup:
 
 1. On the **old** app, first let every device sync (open it, wait for **Synced with GitHub**). A backup holds
@@ -245,10 +249,6 @@ Reading them needs the **earlier version of this app's code** (the commit before
 converts some small encrypted files (see below) and they then fail to decrypt even with the right key. There
 is no ready-made tool for this yet. The reliable route is the backup you take in step 1: it holds all your
 data in a format the current app imports, so keep that backup with the old record.
-
-Until then, if the old app says a file is "wrong key", "newer" or "damaged", do not delete or replace it: that
-report was caused by a download bug (GitHub's contents API converts some small files), which the new package
-avoids by downloading by blob hash. GitHub stores the files correctly.
 
 ### Recovery record and restoring
 
