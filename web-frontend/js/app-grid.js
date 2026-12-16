@@ -458,17 +458,21 @@ class GridTaskTracker {
     try {
       // Applying a record replaces the connection and, with a saved token, would start syncing
       // before the entered token is checked. Only a device that is not syncing may restore.
-      if (this.github.isConfigured())
-        throw new Error(
-          "This device is already syncing. To restore from a record, press Disconnect this device first.",
-        );
+      const refuseWhileSyncing = () => {
+        if (this.github.isConfigured())
+          throw new Error(
+            "This device is already syncing. To restore from a record, close this form and reopen the dialog, press Disconnect this device, then restore.",
+          );
+      };
+      refuseWhileSyncing();
       const file = document.getElementById("recoveryFile").files?.[0];
       const text = file
         ? await file.text()
         : document.getElementById("recoveryPaste").value;
+      refuseWhileSyncing(); // reading the file takes time; the device may have been set up meanwhile
       if (this.isLegacyRecoveryRecord(text))
         throw new Error(
-          "That recovery record is from the earlier sync format (v1), which this version cannot read. Restore it in the old version of the app, take a backup there, then start a new sync here and import the backup.",
+          "That recovery record is from the earlier sync format (v1), which this version cannot read. Restore it in the earlier version of the app, take a backup there, then start a new sync here and import the backup. See the README section Reading the old files later if you only have this record.",
         );
       this.github.joinFromRecord(LocalFirstRepoSync.parseRecoveryRecord(text));
       this.clearPendingRecord();

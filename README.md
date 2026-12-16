@@ -229,6 +229,20 @@ Move your data through a backup:
    token, secret and reminder state from that browser. Revoke the old token on GitHub afterwards, unless
    you entered it again for the new sync.
 
+**Do not run `npm run devices -- delete --unreadable` on a repository that holds v1 files.** The package's
+command-line tool does not recognise format v1: it lists those files as unreadable (malformed) and
+`--unreadable` would delete them without `--force`, although they are readable with the old key. Use it only on
+the new repository, or list with `list` and delete by name.
+
+#### Reading the old files later
+
+The old recovery record holds the v1 secret, and nothing in the current app or the package can read v1 files.
+Reading them needs the **earlier version of this app's code** (the commit before this change) and the files'
+**original bytes**: clone the repository with `git`, because the GitHub contents API used by the earlier app
+converts some small encrypted files (see below) and they then fail to decrypt even with the right key. There
+is no ready-made tool for this yet. The reliable route is the backup you take in step 1: it holds all your
+data in a format the current app imports, so keep that backup with the old record.
+
 Until then, if the old app says a file is "wrong key", "newer" or "damaged", do not delete or replace it: that
 report was caused by a download bug (GitHub's contents API converts some small files), which the new package
 avoids by downloading by blob hash. GitHub stores the files correctly.

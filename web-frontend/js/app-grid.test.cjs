@@ -1138,7 +1138,7 @@ test("a recovery record from the earlier sync format is explained, not applied",
   assert.equal(await tracker.restoreFromRecord(), false);
   assert.match(
     elements.recoveryRestoreError.textContent,
-    /earlier sync format \(v1\).*old version/,
+    /earlier sync format \(v1\).*earlier version/,
   );
 });
 
@@ -1163,7 +1163,10 @@ test("a device that is already syncing refuses a recovery record, so nothing is 
   restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
   await tracker.connectGithub();
   assert.deepEqual(github.calls, [], "no connection attempt");
-  assert.match(elements.recoveryRestoreError.textContent, /already syncing.*Disconnect/);
+  assert.match(
+    elements.recoveryRestoreError.textContent,
+    /already syncing.*reopen.*Disconnect/,
+  );
   assert.notEqual(elements.recoveryPaste.value, "", "the record stays for a retry");
 });
 
@@ -1300,4 +1303,27 @@ test("the old settings section shows only while the new sync is ok", () => {
     true,
     "not while the new sync has a problem",
   );
+});
+
+test("a device set up while the record file was being read is not overwritten", async () => {
+  const { tracker, elements } = fixture("2026-10-15");
+  const github = fakeGithub();
+  github.joinFromRecord = () => assert.fail("must not be used");
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  const record = LocalFirstRepoSync.buildRecoveryRecord(
+    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+    { appId: "squirrel-tracks" },
+  );
+  restoreElements(elements, "");
+  elements.recoveryFile.files = [
+    {
+      text: async () => {
+        github.isConfigured = () => true; // another Connect finishes while the file is read
+        return LocalFirstRepoSync.recoveryRecordToJSON(record);
+      },
+    },
+  ];
+  assert.equal(await tracker.restoreFromRecord(), false);
+  assert.match(elements.recoveryRestoreError.textContent, /already syncing/);
 });
