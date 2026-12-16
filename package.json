@@ -27,6 +27,6 @@
     "yjs": "^13.6.33"
   },
   "dependencies": {
-    "local-first-repo-sync": "github:mattscilipoti/local-first-repo-sync#2be797c"
+    "local-first-repo-sync": "github:mattscilipoti/local-first-repo-sync#6d0d4cc"
   }
 }

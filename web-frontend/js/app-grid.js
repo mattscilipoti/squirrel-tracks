@@ -11,6 +11,8 @@ const APP_ID = "squirrel-tracks";
 const OLD_BACKUP_HEADER = "ETTBACKUP1\n";
 // What the earlier sync format (v1) kept in localStorage: connection (repo, secret, token), device id,
 // recovery-reminder status.
+// Statuses that advise restoring from a recovery record: this device's key is the wrong one.
+const WRONG_KEY_CODES = ["key-mismatch", "this-device-key"];
 const LEGACY_SYNC_KEYS = ["ettGithubSync", "ettGithubDeviceId", "ettRecoveryStatus"];
 
 class GridTaskTracker {
@@ -323,6 +325,9 @@ class GridTaskTracker {
     const settings = this.github.settings;
     const connected = Boolean(settings?.token) && !this.changingToken;
     document.getElementById("githubSetup").hidden = connected;
+    // Restoring from a record is for a device that is not set up, or whose key is wrong.
+    document.getElementById("githubRestore").hidden =
+      connected && !WRONG_KEY_CODES.includes(this.github.status().code);
     document.getElementById("githubConnected").hidden = !connected;
     document.getElementById("githubPublicWarning").hidden = !this.githubPublic;
     document.getElementById("githubJoinNote").hidden = !(settings && !settings.token);
@@ -450,31 +455,50 @@ class GridTaskTracker {
     }
   }
 
+  /**
+   * Restore from a record. The package refuses to replace a connection that is already set up
+   * (record-replaces-connection); that is asked about here. On a device whose key is wrong the
+   * restore is what the status advises, so the user is asked once and it replaces straight away.
+   */
+  joinFromRecordConfirmed(record) {
+    if (WRONG_KEY_CODES.includes(this.github.status().code)) {
+      if (
+        !confirm(
+          "This device's key does not match the repository. Replace this device's connection with the one in the record? Its data is kept.",
+        )
+      )
+        throw new Error("Restoring was cancelled.");
+      return this.github.joinFromRecord(record, { replaceConnection: true });
+    }
+    try {
+      return this.github.joinFromRecord(record);
+    } catch (problem) {
+      if (problem?.code !== "record-replaces-connection") throw problem;
+      if (
+        !confirm(
+          `${problem.message}\n\nReplace this device's connection with the record's?`,
+        )
+      )
+        throw problem;
+      return this.github.joinFromRecord(record, { replaceConnection: true });
+    }
+  }
+
   /** Use the chosen or pasted recovery record. True when it was used. */
   async restoreFromRecord() {
     const error = document.getElementById("recoveryRestoreError");
     error.hidden = true;
     let used = false;
     try {
-      // Applying a record replaces the connection and, with a saved token, would start syncing
-      // before the entered token is checked. Only a device that is not syncing may restore.
-      const refuseWhileSyncing = () => {
-        if (this.github.isConfigured())
-          throw new Error(
-            "This device is already syncing. To restore from a record, close this form and reopen the dialog, press Disconnect this device, then restore.",
-          );
-      };
-      refuseWhileSyncing();
       const file = document.getElementById("recoveryFile").files?.[0];
       const text = file
         ? await file.text()
         : document.getElementById("recoveryPaste").value;
-      refuseWhileSyncing(); // reading the file takes time; the device may have been set up meanwhile
       if (this.isLegacyRecoveryRecord(text))
         throw new Error(
           "That recovery record is from the earlier sync format (v1), which this version cannot read. Restore it in the earlier version of the app, take a backup there, then start a new sync here and import the backup. See the README section Reading the old files later if you only have this record.",
         );
-      this.github.joinFromRecord(LocalFirstRepoSync.parseRecoveryRecord(text));
+      this.joinFromRecordConfirmed(LocalFirstRepoSync.parseRecoveryRecord(text));
       this.clearPendingRecord();
       document.getElementById("githubRepo").value = this.github.settings.repo;
       used = true;

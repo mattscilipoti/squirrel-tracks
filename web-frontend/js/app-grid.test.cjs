@@ -1150,26 +1150,6 @@ test("closing the dialog drops a chosen recovery record", () => {
   assert.equal(elements.recoveryFile.value, "");
 });
 
-test("a device that is already syncing refuses a recovery record, so nothing is replaced unverified", async () => {
-  const { tracker, elements } = fixture("2026-10-15");
-  const github = fakeGithub({ isConfigured: () => true });
-  github.joinFromRecord = () => assert.fail("must not be used while syncing");
-  tracker.github = github;
-  tracker.renderGithubDialog = () => {};
-  const record = LocalFirstRepoSync.buildRecoveryRecord(
-    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
-    { appId: "squirrel-tracks" },
-  );
-  restoreElements(elements, LocalFirstRepoSync.recoveryRecordToJSON(record));
-  await tracker.connectGithub();
-  assert.deepEqual(github.calls, [], "no connection attempt");
-  assert.match(
-    elements.recoveryRestoreError.textContent,
-    /already syncing.*reopen.*Disconnect/,
-  );
-  assert.notEqual(elements.recoveryPaste.value, "", "the record stays for a retry");
-});
-
 test("a rejected token after a restore keeps the restored key, so a corrected token can retry", async () => {
   const { tracker, elements } = fixture("2026-10-15");
   const github = fakeGithub({ failWith: "GitHub rejected the access token" });
@@ -1270,6 +1250,7 @@ test("the old settings section shows only while the new sync is ok", () => {
   Object.assign(elements, {
     githubModal: { classList: { contains: () => false } },
     githubSetup: flag(),
+    githubRestore: flag(),
     githubConnected: flag(),
     githubPublicWarning: flag(),
     githubJoinNote: flag(),
@@ -1305,25 +1286,115 @@ test("the old settings section shows only while the new sync is ok", () => {
   );
 });
 
-test("a device set up while the record file was being read is not overwritten", async () => {
-  const { tracker, elements } = fixture("2026-10-15");
+const sampleRecord = () =>
+  LocalFirstRepoSync.recoveryRecordToJSON(
+    LocalFirstRepoSync.buildRecoveryRecord(
+      { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
+      { appId: "squirrel-tracks" },
+    ),
+  );
+
+test("restoring over a different connection asks first; declining leaves the connection alone", async () => {
+  const asked = [];
+  const { tracker, elements } = fixture("2026-10-15", {
+    confirm: (message) => (asked.push(message), false),
+  });
+  const joins = [];
   const github = fakeGithub();
-  github.joinFromRecord = () => assert.fail("must not be used");
+  github.joinFromRecord = (record, options) => {
+    joins.push(options);
+    if (!options?.replaceConnection)
+      throw Object.assign(
+        new Error("This device already syncs with a different repository."),
+        {
+          code: "record-replaces-connection",
+        },
+      );
+  };
   tracker.github = github;
   tracker.renderGithubDialog = () => {};
-  const record = LocalFirstRepoSync.buildRecoveryRecord(
-    { repo: "me/other", project: "squirrel-tracks", secret: "A".repeat(22) },
-    { appId: "squirrel-tracks" },
-  );
-  restoreElements(elements, "");
-  elements.recoveryFile.files = [
-    {
-      text: async () => {
-        github.isConfigured = () => true; // another Connect finishes while the file is read
-        return LocalFirstRepoSync.recoveryRecordToJSON(record);
-      },
-    },
-  ];
+  restoreElements(elements, sampleRecord());
   assert.equal(await tracker.restoreFromRecord(), false);
-  assert.match(elements.recoveryRestoreError.textContent, /already syncing/);
+  assert.deepEqual(joins, [undefined], "only the plain attempt was made");
+  assert.match(asked[0], /already syncs with a different repository[\s\S]*Replace/);
+  assert.match(elements.recoveryRestoreError.textContent, /already syncs/);
+  assert.notEqual(elements.recoveryPaste.value, "", "the record stays for another try");
+});
+
+test("confirmed, a restore replaces the connection", async () => {
+  const { tracker, elements } = fixture("2026-10-15", { confirm: () => true });
+  const joins = [];
+  const github = fakeGithub();
+  github.joinFromRecord = (record, options) => {
+    joins.push(options);
+    if (!options?.replaceConnection)
+      throw Object.assign(new Error("different connection"), {
+        code: "record-replaces-connection",
+      });
+    github.settings = { repo: "me/other" };
+  };
+  tracker.github = github;
+  tracker.renderGithubDialog = () => {};
+  restoreElements(elements, sampleRecord());
+  assert.equal(await tracker.restoreFromRecord(), true);
+  assert.deepEqual(joins, [undefined, { replaceConnection: true }]);
+});
+
+test("on a wrong-key device the restore replaces straight away, after one confirmation", async () => {
+  for (const code of ["key-mismatch", "this-device-key"]) {
+    const asked = [];
+    const { tracker, elements } = fixture("2026-10-15", {
+      confirm: (message) => (asked.push(message), true),
+    });
+    const joins = [];
+    const github = fakeGithub();
+    github.status = () => ({ state: "error", code, message: "" });
+    github.joinFromRecord = (record, options) => {
+      joins.push(options);
+      github.settings = { repo: "me/other" };
+    };
+    tracker.github = github;
+    tracker.renderGithubDialog = () => {};
+    restoreElements(elements, sampleRecord());
+    assert.equal(await tracker.restoreFromRecord(), true, code);
+    assert.deepEqual(joins, [{ replaceConnection: true }], code);
+    assert.equal(asked.length, 1, code);
+  }
+});
+
+test("the restore section is shown when not set up or when the key is wrong, not otherwise", () => {
+  const { context, tracker, elements } = fixture("2026-10-15");
+  context.location = { origin: "https://example.test", pathname: "/app/" };
+  const flag = () => ({ hidden: true });
+  Object.assign(elements, {
+    githubModal: { classList: { contains: () => false } },
+    githubSetup: flag(),
+    githubRestore: flag(),
+    githubConnected: flag(),
+    githubPublicWarning: flag(),
+    githubJoinNote: flag(),
+    githubTokenNote: flag(),
+    githubOwnProblem: flag(),
+    githubReplaceBtn: flag(),
+    githubOwnProblemText: { textContent: "" },
+    githubRepoName: { textContent: "" },
+    githubStatus: { textContent: "" },
+    githubLastSync: { textContent: "" },
+    githubLink: { value: "" },
+    githubRepo: { value: "" },
+    recoveryStatus: { textContent: "", classList: { toggle() {} } },
+    legacySection: flag(),
+  });
+  const github = fakeGithub({ settings: { repo: "me/data", token: "t".repeat(30) } });
+  github.syncLink = () => "";
+  tracker.github = github;
+  github.state = "ok";
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubRestore.hidden, true, "syncing fine: nothing to restore");
+  github.status = () => ({ state: "error", code: "this-device-key", message: "" });
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubRestore.hidden, false, "wrong key: restore is offered");
+  github.settings = null;
+  tracker.renderGithubDialog();
+  assert.equal(elements.githubRestore.hidden, false, "not set up");
 });

@@ -90,11 +90,11 @@ test("storage keys and the recovery record are named for this app", async () => 
   const github = new FakeGitHub({ project: APP_ID });
   const first = device(github, "a");
   await first.sync.connect({ repo: REPO, token: TOKEN });
-  assert.deepEqual(first.storage.keys().sort(), [
-    `${APP_ID}:device-id`,
-    `${APP_ID}:highest-counters`,
-    `${APP_ID}:sync-connection`,
-  ]);
+  // The counters entry belongs to the package; the app only owns these two.
+  const keys = first.storage.keys();
+  assert.ok(keys.includes(`${APP_ID}:device-id`));
+  assert.ok(keys.includes(`${APP_ID}:sync-connection`));
+  assert.ok(keys.every((key) => key.startsWith(`${APP_ID}:`)));
   const record = buildRecoveryRecord(first.sync.settings, { appId: APP_ID });
   assert.equal(record.app, APP_ID);
   assert.equal(
@@ -113,4 +113,23 @@ test("an old v1 sync link (#github=...) is not a sync link", () => {
   const { sync } = device(new FakeGitHub({ project: APP_ID }), "a");
   assert.equal(sync.joinFromLink("#github=" + "A".repeat(22)), false);
   assert.equal(sync.status().code, "not-set-up");
+});
+
+test("a record for another connection is refused on a set-up device, and replaces it when told to", async () => {
+  const github = new FakeGitHub({ project: APP_ID });
+  const first = device(github, "a");
+  await first.sync.connect({ repo: REPO, token: TOKEN });
+  const before = first.sync.settings;
+  const other = buildRecoveryRecord(
+    { repo: "me/elsewhere", project: APP_ID, secret: "B".repeat(22) },
+    { appId: APP_ID },
+  );
+  assert.throws(
+    () => first.sync.joinFromRecord(other),
+    (error) => error.code === "record-replaces-connection",
+  );
+  assert.equal(first.sync.settings.repo, before.repo, "the connection is untouched");
+  assert.equal(first.sync.settings.secret, before.secret);
+  first.sync.joinFromRecord(other, { replaceConnection: true });
+  assert.equal(first.sync.settings.repo, "me/elsewhere");
 });

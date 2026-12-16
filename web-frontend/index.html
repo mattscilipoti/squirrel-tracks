@@ -28,28 +28,30 @@
           You opened a sync link. Enter an access token for this device to finish; the
           repository and encryption key came with the link.
         </p>
+        <details id="githubRestore">
+          <summary>Restore from a recovery record</summary>
+          <p class="help-text">
+            Choose the record you saved earlier (or paste it), then enter a new access
+            token below and press Connect. Use this record applies it right away. On a
+            device whose key is wrong (see the status), it replaces this device's
+            connection after you confirm.
+          </p>
+          <input id="recoveryFile" type="file" accept=".json,application/json" />
+          <textarea
+            id="recoveryPaste"
+            rows="3"
+            aria-label="Paste the recovery record"
+          ></textarea>
+          <p id="recoveryRestoreError" class="setup-error" role="alert" hidden></p>
+          <button id="recoveryRestoreBtn" type="button" class="btn btn-secondary">
+            Use this record
+          </button>
+        </details>
         <div id="githubSetup">
           <p id="githubTokenNote" class="help-text" hidden>
             Enter the new access token. Your data and encryption key stay as they are, so
             this device keeps syncing with the same repository.
           </p>
-          <details>
-            <summary>Restore from a recovery record</summary>
-            <p class="help-text">
-              Choose the record you saved earlier (or paste it), then enter a new access
-              token below and press Connect. Use this record applies it right away.
-            </p>
-            <input id="recoveryFile" type="file" accept=".json,application/json" />
-            <textarea
-              id="recoveryPaste"
-              rows="3"
-              aria-label="Paste the recovery record"
-            ></textarea>
-            <p id="recoveryRestoreError" class="setup-error" role="alert" hidden></p>
-            <button id="recoveryRestoreBtn" type="button" class="btn btn-secondary">
-              Use this record
-            </button>
-          </details>
           <details>
             <summary>First-time setup (about 3 minutes)</summary>
             <ol class="help-text">

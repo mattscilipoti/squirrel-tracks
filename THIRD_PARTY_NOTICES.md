@@ -174,7 +174,7 @@ SOFTWARE.
 (The package ships no license file; its source header says: "Licensed under the MIT license". The word 'QR Code' is a registered trademark of DENSO WAVE INCORPORATED.)
 ```
 
-## local-first-repo-sync (commit 2be797c) (MIT)
+## local-first-repo-sync (commit 6d0d4cc) (MIT)
 
 ```text
 MIT License

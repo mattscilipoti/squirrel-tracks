@@ -71,7 +71,7 @@ format, encryption, merge rules, status codes and recovery record; this file onl
   The `appId` is part of the encryption key, so it must never change (`APP_ID` in `app-grid.js` repeats it).
   The project folder defaults to the app id, so files are in `squirrel-tracks/devices/<deviceId>.bin`.
 - **Per-device storage:** `squirrel-tracks:sync-connection` (repo, project, secret, token),
-  `squirrel-tracks:device-id`, `squirrel-tracks:highest-counters` and `squirrel-tracks:recovery-reminder`. The
+  `squirrel-tracks:device-id` and `squirrel-tracks:recovery-reminder`, plus `squirrel-tracks:highest-counters`, which belongs to the package (rollback counters per repository and project): the app never reads it. The
   old `ettGithubSync` settings are left alone. The secret and token stay out of the shared document.
 - **Links:** `syncLink()` gives `…/#repo=<owner/name>[&project=<folder>]&secret=<secret>`; `joinFromLink()` reads a
   whole link or its `#…` part. The old v1 `#github=` links are not accepted.
@@ -83,6 +83,9 @@ format, encryption, merge rules, status codes and recovery record; this file onl
 - **Recovery and backups:** `app-grid.js` calls `buildRecoveryRecord`, `pickChallengePositions`,
   `checkChallengeAnswer`, `RecoveryReminder`, `wrapBackup` and `unwrapBackup`. Exports made before the swap
   (`ETTBACKUP1`) still import.
+- **Restoring a record** goes through `joinFromRecord`. The package refuses to replace a connection that is
+  already set up (`record-replaces-connection`); the app asks the user and then passes `{ replaceConnection: true }`.
+  On `key-mismatch` / `this-device-key` the restore is offered and replaces after one confirmation.
 - **Format v2 only.** v1 files and links are not read and nothing migrates them; data moves by backup, a fresh
   sync and import (README, "Moving from the earlier sync format").
 - **Command line:** `npm run devices` runs the package's `local-first-repo-sync --app squirrel-tracks`.

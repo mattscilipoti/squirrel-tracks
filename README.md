@@ -234,10 +234,8 @@ Move your data through a backup:
    token, secret and reminder state from that browser. Revoke the old token on GitHub afterwards, unless
    you entered it again for the new sync.
 
-**Do not run `npm run devices -- delete --unreadable` on a repository that holds v1 files.** The package's
-command-line tool does not recognise format v1: it lists those files as unreadable (malformed) and
-`--unreadable` would delete them without `--force`, although they are readable with the old key. Use it only on
-the new repository, or list with `list` and delete by name.
+The old v1 files are kept until you delete them by name with `--force`: the command-line tool recognises
+format v1 and `delete --unreadable` leaves them alone.
 
 #### Reading the old files later
 
