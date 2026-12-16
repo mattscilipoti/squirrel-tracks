@@ -243,8 +243,8 @@ defined in the package's `SPEC.md` (§8).
 - **Recover from a terminal**, without a browser, or go back to before unwanted changes synced everywhere:
 
 ```bash
-npm run devices -- recover you/nut-ledger --record recovery.json --out restored.backup
-npm run devices -- recover you/nut-ledger --record recovery.json --out older.backup --at 2026-11-20T18:00:00Z
+npm run devices -- recover you/nut-ledger --record recovery.json --out restored.ettbackup
+npm run devices -- recover you/nut-ledger --record recovery.json --out older.ettbackup --at 2026-11-20T18:00:00Z
 ```
 
 Then **Advanced → Import** the file. It reads, merges and writes a backup; it never changes the
