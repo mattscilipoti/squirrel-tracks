@@ -19,7 +19,7 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "eslint": "10.17.0",
-    "globals": "17.15.0",
+    "globals": "17.15.1",
     "prettier": "3.10.2",
     "qrcode-generator": "^2.0.4",
     "y-indexeddb": "^9.0.12",
